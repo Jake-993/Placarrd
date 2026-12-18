@@ -313,7 +313,9 @@ class Overlay(BaseModel):
     applies: Literal["movie", "series", "both"] = "both"
     match: Literal["all", "any"] = Field("all", description="Whether every rule or any rule must match")
     conditions: list[Condition] = []
-    layers: list[dict] = Field(description="What it draws, on a 1000×1500 canvas. Easiest made in the designer, then copied.")
+    layers: list[dict] = Field(description="What it draws, on a 1000×1500 canvas. Easiest made in the designer, then copied. "
+                                           "A layer of type border frames a smaller poster: fill, thickness, radius, and top/bottom text boxes "
+                                           "{text (new lines with \\n), font, align, uppercase, letter_spacing, line_gap, padding, lines: [{color, size}] per line}.")
     sample: dict = {}
 
 

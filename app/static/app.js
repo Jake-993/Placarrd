@@ -226,7 +226,7 @@ function measure(text, l, size) {
   return w + tr * Math.max(0, [...text].length - 1);
 }
 function textLayout(l, v) {
-  let text = fill(l.text, v);
+  let text = l.prefilled ? String(l.text || "") : fill(l.text, v);
   if (l.uppercase !== false) text = text.toUpperCase();
   let size = Number(l.font_size) || 60;
   if (l.fit !== false) {
@@ -255,7 +255,7 @@ function safeLayer(l) {
     padding: N(l.padding), font_weight: N(l.font_weight, 800), fill: COLOR(l.fill), stroke: COLOR(l.stroke), color: COLOR(l.color) };
 }
 function layerSVG(raw, v, live = true) {
-  if (raw.visible === false) return "";
+  if (raw.visible === false || raw.type === "border") return ""; // drawn by borderSVG, under everything
   const l = safeLayer(raw);
   const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
   const tf = l.rotation ? ` transform="rotate(${l.rotation} ${cx} ${cy})"` : "";
@@ -285,6 +285,99 @@ function layerSVG(raw, v, live = true) {
   return { defs, g: `<g data-id="${l.id}" opacity="${op}"${tf}><rect class="hit" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="transparent"/>${body}</g>` };
 }
 
+/* ---------------------------------------------------------------- border
+   A frame round a smaller poster with a text box above and below it; mirrors the border code in render.py */
+const BORDER_TEXT = { font: "narrow", font_weight: 700, font_size: 100, color: "#F2EDE4", align: "center", uppercase: true, letter_spacing: 10, line_gap: 0.3, padding: 36 };
+const HEX6 = (c, d) => (/^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c).toUpperCase() : d);
+const clampN = (v, lo, hi, d) => Math.min(hi, Math.max(lo, N(v, d)));
+function borderSection(raw) {
+  raw = raw && typeof raw === "object" ? raw : {};
+  const sec = { ...BORDER_TEXT };
+  for (const k of Object.keys(BORDER_TEXT)) if (k in raw) sec[k] = raw[k];
+  sec.text = String(raw.text || "");
+  sec.font = ["inter", "narrow"].includes(sec.font) ? sec.font : "narrow";
+  sec.font_weight = N(sec.font_weight, 700);
+  sec.font_size = clampN(sec.font_size, 8, 400, 100);
+  sec.color = HEX6(sec.color, "#F2EDE4");
+  sec.align = ["left", "center", "right"].includes(sec.align) ? sec.align : "center";
+  sec.uppercase = sec.uppercase !== false;
+  sec.letter_spacing = N(sec.letter_spacing, 10);
+  sec.line_gap = clampN(sec.line_gap, 0, 3, 0.3);
+  sec.padding = clampN(sec.padding, 0, 300, 36);
+  sec.lines = (Array.isArray(raw.lines) ? raw.lines : []).map((ln) => (ln && typeof ln === "object"
+    ? { color: HEX6(ln.color, sec.color), size: clampN(ln.size, 8, 400, sec.font_size) } : { color: sec.color, size: sec.font_size }));
+  return sec;
+}
+function mergeBorders(ls) {
+  const bs = ls.filter((l) => l && l.type === "border" && l.visible !== false);
+  if (!bs.length) return null;
+  const top = bs[bs.length - 1];
+  const out = { id: top.id, fill: HEX6(top.fill, "#0E0D0C"), thickness: clampN(top.thickness, 0, 200, 30), radius: clampN(top.radius, 0, 200, 0) };
+  for (const side of ["top", "bottom"]) {
+    const have = bs.filter((b) => b[side] && typeof b[side] === "object" && String(b[side].text || "").trim());
+    out[side] = borderSection((have.length ? have[have.length - 1] : top)[side]);
+  }
+  return out;
+}
+function borderLayout(b, v) {
+  const t = b.thickness, texts = {}, heights = {};
+  for (const side of ["top", "bottom"]) {
+    const sec = b[side];
+    const filled = fill(sec.text, v).replace(/\r/g, "");
+    if (!filled.trim()) { texts[side] = []; heights[side] = t; continue; }
+    const lines = filled.split("\n");
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const cap = CAP[sec.font] || 0.72;
+    const rows = lines.map((text, i) => {
+      const st = sec.lines[i] || { color: sec.color, size: sec.font_size };
+      return [text.replace(/[\x00-\x1f]/g, " "), st.size, st.color];
+    });
+    const body = rows.reduce((a, r) => a + cap * r[1], 0) + rows.slice(1).reduce((a, r) => a + sec.line_gap * r[1], 0);
+    texts[side] = rows; heights[side] = Math.max(t, body + 2 * sec.padding);
+  }
+  let scale = 1;
+  if (heights.top + heights.bottom > 750) scale = 750 / (heights.top + heights.bottom);
+  const topH = heights.top * scale, botH = heights.bottom * scale;
+  const winW = 1000 - 2 * t, winH = 1500 - topH - botH;
+  const pw = Math.max(1, Math.min(winW, (winH * 2) / 3)), ph = pw * 1.5;
+  const px = (1000 - pw) / 2, py = topH + (winH - ph) / 2;
+  const out = [];
+  for (const [side, y0, y1] of [["top", 0, py], ["bottom", py + ph, 1500]]) {
+    const rows = texts[side], sec = b[side];
+    if (!rows.length) continue;
+    const cap = CAP[sec.font] || 0.72;
+    const body = rows.reduce((a, r) => a + cap * r[1] * scale, 0) + rows.slice(1).reduce((a, r) => a + sec.line_gap * r[1] * scale, 0);
+    let y = y0 + (y1 - y0 - body) / 2;
+    const inset = Math.max(t, 30);
+    rows.forEach(([text, size0, colour], i) => {
+      const size = size0 * scale;
+      if (i) y += sec.line_gap * size;
+      if (text.trim()) out.push({ id: `${b.id}-${side}-${i}`, type: "text", x: inset, y, w: 1000 - 2 * inset, h: cap * size, text, font: sec.font,
+        font_weight: sec.font_weight, font_size: size, letter_spacing: sec.letter_spacing, color: colour, align: sec.align,
+        uppercase: sec.uppercase, fit: true, padding: 0, rotation: 0, opacity: 1, visible: true, prefilled: true });
+      y += cap * size;
+    });
+  }
+  return { poster: [px, py, pw, ph], texts: out };
+}
+/* the frame, the poster inside it and its text, drawn under every other layer. liveId: the border layer
+   that a click on the frame selects (one of the overlay being edited), or null */
+function borderSVG(ls, v, href, liveId) {
+  const b = mergeBorders(ls);
+  if (!b) return null;
+  const lay = borderLayout(b, v);
+  const [px, py, pw, ph] = lay.poster;
+  const r = Math.min(b.radius, pw / 2, ph / 2);
+  const cid = "bclip" + (liveId || "m") + Math.random().toString(36).slice(2, 7);
+  const defs = `<clipPath id="${cid}"><rect x="${px}" y="${py}" width="${pw}" height="${ph}" rx="${r}"/></clipPath>`;
+  const texts = lay.texts.map((l) => layerSVG(l, v, false)).filter(Boolean);
+  const hit = liveId ? ` data-id="${esc(liveId)}"` : ` style="pointer-events:none"`;
+  const g = `<g${hit}><rect x="0" y="0" width="1000" height="1500" fill="${b.fill}"/>` +
+    `<image href="${esc(href)}" x="${px}" y="${py}" width="${pw}" height="${ph}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${cid})" style="pointer-events:none"/>` +
+    `${texts.map((p) => p.g).join("")}</g>`;
+  return { defs: defs + texts.map((p) => p.defs).join(""), g };
+}
+
 /* shapes set to hug a label shrink to that label's text; mirrors hug_layers in render.py */
 function hugged(ls, v) {
   const texts = Object.fromEntries(ls.filter((l) => l.type === "text").map((l) => [l.id, l]));
@@ -312,7 +405,11 @@ function stackFor() {
 function drawCanvas() {
   const v = previewFields();
   const me = cur();
-  const parts = stackFor(v).flatMap((o) => hugged(o.layers, v).map((l) => layerSVG(l, v, o.id === me.id))).filter(Boolean);
+  const stack = stackFor(v);
+  const parts = stack.flatMap((o) => hugged(o.layers, v).map((l) => layerSVG(l, v, o.id === me.id))).filter(Boolean);
+  const mine = (me.layers || []).filter((l) => l.type === "border" && l.visible !== false);
+  const frame = borderSVG(stack.flatMap((o) => o.layers || []), v, `/api/poster/${encodeURIComponent(S.source)}`, mine.length ? mine[mine.length - 1].id : null);
+  if (frame) parts.unshift(frame);
   $("#svg").innerHTML = `<defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}`;
   drawUI();
   drawMatch();
@@ -327,7 +424,9 @@ function drawUI() {
   let out = guides.map((g) => g.axis === "x"
     ? `<line x1="${g.at}" y1="-2000" x2="${g.at}" y2="3500" stroke="#e3a33c" stroke-width="${k}" stroke-dasharray="${4 * k} ${3 * k}"/>`
     : `<line x1="-2000" y1="${g.at}" x2="3000" y2="${g.at}" stroke="#e3a33c" stroke-width="${k}" stroke-dasharray="${4 * k} ${3 * k}"/>`).join("");
-  if (l && l.visible !== false) {
+  if (l && l.visible !== false && l.type === "border") {
+    out += `<rect x="${k}" y="${k}" width="${1000 - 2 * k}" height="${1500 - 2 * k}" fill="none" stroke="#e3a33c" stroke-width="${1.5 * k}"/>`;
+  } else if (l && l.visible !== false) {
     const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
     const hs = 7 * k;
     const handles = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]]
@@ -403,7 +502,10 @@ function onPointerDown(e) {
   let l = selLayer();
   let kind;
   if (hd && l) kind = hd.dataset.h === "rot" ? "rot" : "size";
-  else if (g) { S.sel = g.dataset.id; l = selLayer(); kind = "move"; drawUI(); drawLayers(); drawInspector(); }
+  else if (g) {
+    S.sel = g.dataset.id; l = selLayer(); kind = "move"; drawUI(); drawLayers(); drawInspector();
+    if (l && l.type === "border") return; // fills the poster: sized from its inspector, not dragged
+  }
   else { S.sel = null; drawUI(); drawLayers(); drawInspector(); return; }
   e.preventDefault();
   snapshot();
@@ -470,6 +572,9 @@ function preset(kind) {
       text({ name: "Band label", x: 30, y: 1320, w: 940, h: 180, font: "narrow", font_size: 120, letter_spacing: 10 })];
     case "gradient": return [{ ...base, type: "gradient", name: "Fade", x: 0, y: 1000, w: 1000, h: 500, fill: "#000000", from_opacity: 0, to_opacity: 0.85, direction: "vertical" }];
     case "image": return [{ ...base, type: "image", name: "Image", x: 380, y: 680, w: 240, h: 140, asset: "", fit_mode: "contain" }];
+    case "border": return [{ ...base, type: "border", name: "Border", x: 0, y: 0, w: 1000, h: 1500, fill: "#0E0D0C", thickness: 30, radius: 12,
+      top: { ...BORDER_TEXT, text: "", lines: [] },
+      bottom: { ...BORDER_TEXT, text: "New on Silo\nAdded {silo.added_ago|recent}", lines: [{ color: "#F2EDE4", size: 110 }, { color: pal[0] || "#E3A33C", size: 56 }] } }];
   }
 }
 function addLayers(kind) {
@@ -628,7 +733,7 @@ function numF(l, key, label, step = 1, title) {
     const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); };
     window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
   });
-  bound.push([inp, key]);
+  bound.push([inp, key, l]);
   return h("div", { class: "num" }, lab, inp);
 }
 function colorF(l, key, label) {
@@ -683,6 +788,7 @@ function drawInspector() {
         " or ", h("span", { class: "mono" }, "{sonarr.premiere_in|when}"), ".")));
     return;
   }
+  if (l.type === "border") { box.append(...borderInspector(l)); return; }
   box.append(sec("Position & size",
     h("div", { class: "grid2" }, numF(l, "x", "X"), numF(l, "y", "Y"), numF(l, "w", "W"), numF(l, "h", "H")),
     h("div", { class: "grid2", style: "margin-top:6px" }, numF(l, "rotation", "°", 1, "Rotation"), h("div"))),
@@ -736,10 +842,50 @@ function drawInspector() {
       (l.stroke_width > 0) ? colorF(l, "stroke", "Outline") : []));
   }
 }
+/* a border: its frame, then a text box for the top and one for the bottom, each line with its own colour and size */
+function borderInspector(l) {
+  const out = [sec("Frame", ...colorF(l, "fill", "Colour"),
+    h("div", { class: "grid2", style: "margin-top:6px" }, numF(l, "thickness", "Edge", 1, "Frame width at the sides (and top or bottom when there's no text there)"),
+      numF(l, "radius", "R", 1, "Poster corner radius")),
+    h("p", { class: "helptext" }, "The poster shrinks to fit inside the frame, whole and uncropped. Text above or below it makes that edge grow to fit."))];
+  for (const side of ["top", "bottom"]) {
+    const t = (l[side] ||= { text: "", lines: [] });
+    for (const [k, d] of Object.entries(BORDER_TEXT)) if (!(k in t)) t[k] = d; // older or hand-made borders
+    t.lines ||= [];
+    const rows = h("div", { class: "border-lines" });
+    const drawRows = () => {
+      rows.innerHTML = "";
+      const n = t.text ? t.text.split("\n").length : 0;
+      while (t.lines.length < n) { const last = t.lines[t.lines.length - 1]; t.lines.push({ color: last?.color || t.color || "#F2EDE4", size: last?.size || t.font_size || 100 }); }
+      t.text.split("\n").slice(0, n).forEach((txt, i) => {
+        const ln = t.lines[i];
+        if (!txt.trim()) return; // a blank line is just space
+        const [row, pal] = colorF(ln, "color", `Line ${i + 1}`);
+        rows.append(h("div", { class: "border-line" }, h("div", { class: "bl-text", title: txt }, txt),
+          row, pal, h("div", { class: "grid2", style: "margin-top:4px" }, numF(ln, "size", "Size", 1, "Text size for this line"), h("div"))));
+      });
+    };
+    const ta = h("textarea", { rows: 3, placeholder: side === "top" ? "Text above the poster (optional)" : "Text below the poster (optional)" }, t.text || "");
+    ta.addEventListener("focus", snapshot);
+    ta.addEventListener("input", () => { t.text = ta.value; markDirty(); drawCanvas(); drawOverlays(); drawPreviewData(); drawRows(); });
+    drawRows();
+    out.push(sec(side === "top" ? "Top text" : "Bottom text", ta, insertUI(ta),
+      h("p", { class: "helptext" }, "Enter starts a new line. Each line has its own colour and size; a blank line adds a gap."),
+      rows,
+      selectF(t, "font", "Font", [["inter", "Inter"], ["narrow", "Narrow"]], drawInspector),
+      t.font === "inter" ? selectF(t, "font_weight", "Weight", [[600, "Semibold"], [800, "Extra bold"], [900, "Black"]]) : null,
+      segF(t, "align", "Align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]),
+      h("div", { class: "grid2", style: "margin-top:6px" }, numF(t, "letter_spacing", "Trk", 5, "Letter spacing, thousandths of an em"),
+        numF(t, "line_gap", "Gap", 0.05, "Space between lines, as a share of the text size")),
+      h("div", { class: "grid2", style: "margin-top:6px" }, numF(t, "padding", "Pad", 1, "Space above and below the text"), h("div")),
+      h("div", { class: "row" }, h("label", {}, ""), checkF(t, "uppercase", "Capitals"))));
+  }
+  return out;
+}
 function syncInspector() {
-  for (const [inp, key] of bound) {
+  for (const [inp, key, obj] of bound) {
     if (document.activeElement === inp) continue;
-    const l = selLayer();
+    const l = obj && !obj.type ? obj : selLayer(); // a border's text box or line, or the layer itself
     if (l) inp.value = round(l[key] ?? 0, 1);
   }
 }
@@ -839,6 +985,7 @@ async function drawNewMenu() {
   const presets = S.presets ||= await api("/api/presets");
   m.innerHTML = "";
   m.append(h("button", { onclick: () => addOverlay({ name: "New overlay", slot: "Top", applies: "both", match: "all", conditions: [{ field: "", op: "lte", value: "" }], layers: preset("pill"), sample: {} }) }, "Blank overlay"));
+  m.append(h("button", { onclick: () => addOverlay({ name: "Border", slot: "Border", applies: "both", match: "all", conditions: [{ field: "", op: "lte", value: "" }], layers: preset("border"), sample: {} }) }, "Border overlay"));
   const me = cur();
   m.append(h("div", { class: "menu-sep" }, `From ${me.name}`));
   m.append(h("button", { onclick: () => { snapshot(); newOverlayFrom({ layers: clone(me.layers), sample: clone(me.sample || {}) }, "rules"); markDirty(); drawAll(); } }, "Its design, new rules"));
@@ -1675,6 +1822,8 @@ function miniPoster(ov, cls = "") {
   const v = sampleVars(ov, pick && pick.row);
   const parts = hugged(ov.layers || [], v).map((l) => layerSVG(l, v, false)).filter(Boolean);
   const src = pick ? `/api/poster/${encodeURIComponent(pick.row.content_id)}?w=${cls === "big" ? 600 : Math.min(600, Math.round(300 * (window.devicePixelRatio || 1)))}` : `/api/poster/sample:${kind}?w=600`;
+  const frame = borderSVG(ov.layers || [], v, src, null);
+  if (frame) parts.unshift(frame);
   const box = h("div", { class: "wiz-poster " + cls, title: pick ? pick.row.title + (pick.real ? "" : " (with sample values)") : "Sample poster" }, h("img", { src, alt: "" }));
   box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 1000 1500" preserveAspectRatio="none"><defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}</svg>`);
   return box;

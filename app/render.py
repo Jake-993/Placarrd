@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -252,7 +253,7 @@ def _image_layer(layer: dict, W: int, H: int, sx: float, sy: float):
 def _text_layer(layer: dict, W: int, H: int, sx: float, sy: float, vars: dict):
     from PIL import ImageDraw
 
-    text = fill_template(layer.get("text", ""), vars).translate(_CONTROL)
+    text = (layer.get("text", "") if layer.get("prefilled") else fill_template(layer.get("text", ""), vars)).translate(_CONTROL)
     if layer.get("uppercase", True):
         text = text.upper()
     if not text.strip():
@@ -339,8 +340,8 @@ def render_layers(base: Image.Image, layers: list[dict], vars: dict | None = Non
     return out
 
 
-def normalise_poster(img: Image.Image, width: int = 1000) -> Image.Image:
-    """Crop/resize to a clean 2:3 poster so designs land where you placed them."""
+def crop_2x3(img: Image.Image) -> Image.Image:
+    """The middle of a poster at exactly 2:3 (most already are)."""
     img = img.convert("RGB")
     w, h = img.size
     target = 2 / 3
@@ -351,8 +352,138 @@ def normalise_poster(img: Image.Image, width: int = 1000) -> Image.Image:
         else:
             nh = int(w / target)
             img = img.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    return img
+
+
+def normalise_poster(img: Image.Image, width: int = 1000) -> Image.Image:
+    """Crop/resize to a clean 2:3 poster so designs land where you placed them."""
+    img = crop_2x3(img)
     out_w = max(width, min(img.size[0], 2000))
     return img.resize((out_w, int(out_w * 1.5)), Image.LANCZOS)
+
+
+# --------------------------------------------------------------------------
+# border: a frame round a smaller poster, with text above and below it
+# --------------------------------------------------------------------------
+_HEX = re.compile(r"#[0-9a-fA-F]{6}")
+MIN_POSTER_H = 750  # the poster keeps at least half the canvas height, however much text there is
+BORDER_TEXT = {"font": "narrow", "font_weight": 700, "font_size": 100, "color": "#F2EDE4", "align": "center",
+               "uppercase": True, "letter_spacing": 10, "line_gap": 0.3, "padding": 36}
+
+
+def _hex(v, default: str) -> str:
+    return v.upper() if isinstance(v, str) and _HEX.fullmatch(v) else default
+
+
+def border_section(raw) -> dict:
+    """One text box of a border (top or bottom), coerced to safe values. lines[i] styles line i of the text."""
+    raw = raw if isinstance(raw, dict) else {}
+    sec = {**BORDER_TEXT, **{k: raw[k] for k in BORDER_TEXT if k in raw}}
+    sec["text"] = str(raw.get("text") or "")
+    sec["font"] = sec["font"] if sec["font"] in ("inter", "narrow") else "narrow"
+    sec["font_weight"] = int(_num(sec["font_weight"], 700))
+    sec["font_size"] = min(400.0, max(8.0, _num(sec["font_size"], 100)))
+    sec["color"] = _hex(sec["color"], "#F2EDE4")
+    sec["align"] = sec["align"] if sec["align"] in ("left", "center", "right") else "center"
+    sec["uppercase"] = sec["uppercase"] is not False
+    sec["letter_spacing"] = _num(sec["letter_spacing"], 10)
+    sec["line_gap"] = min(3.0, max(0.0, _num(sec["line_gap"], 0.3)))
+    sec["padding"] = min(300.0, max(0.0, _num(sec["padding"], 36)))
+    lines = raw.get("lines") if isinstance(raw.get("lines"), list) else []
+    sec["lines"] = [{"color": _hex((ln or {}).get("color"), sec["color"]),
+                     "size": min(400.0, max(8.0, _num((ln or {}).get("size"), sec["font_size"])))}
+                    if isinstance(ln, dict) else {"color": sec["color"], "size": sec["font_size"]} for ln in lines]
+    return sec
+
+
+def merge_borders(layers: list) -> dict | None:
+    """Every visible border layer drawn on a poster, as one: the frame from the topmost, each text box from
+    the topmost one that has text there (so a top-slot and a bottom-slot overlay can share one frame)."""
+    borders = [l for l in layers if isinstance(l, dict) and l.get("type") == "border" and l.get("visible", True)]
+    if not borders:
+        return None
+    top = borders[-1]
+    out = {"fill": _hex(top.get("fill"), "#0E0D0C"),
+           "thickness": min(200.0, max(0.0, _num(top.get("thickness"), 30))),
+           "radius": min(200.0, max(0.0, _num(top.get("radius"), 0)))}
+    for side in ("top", "bottom"):
+        have = [b for b in borders if isinstance(b.get(side), dict) and str(b[side].get("text") or "").strip()]
+        out[side] = border_section((have or [top])[-1].get(side))
+    return out
+
+
+def border_layout(b: dict, vars: dict) -> dict:
+    """Where everything goes, on the 1000x1500 canvas: the poster box and one text layer per line.
+    Each band is as tall as its lines (cap height plus the gap between them) and its padding; with no text
+    it's just the frame's thickness. Spare width goes to the sides, so the poster is never cropped.
+    The editor mirrors this in app.js (borderLayout)."""
+    t = b["thickness"]
+    texts, heights = {}, {}
+    for side in ("top", "bottom"):
+        sec = b[side]
+        filled = fill_template(sec["text"], vars).replace("\r", "")
+        lines = filled.split("\n")
+        if not filled.strip():
+            texts[side], heights[side] = [], t
+            continue
+        while lines and not lines[-1].strip():  # trailing blank lines add nothing
+            lines.pop()
+        cap = CAP_HEIGHT.get(sec["font"], 0.72)
+        rows = []
+        for i, text in enumerate(lines):
+            st = sec["lines"][i] if i < len(sec["lines"]) else {"color": sec["color"], "size": sec["font_size"]}
+            rows.append((text.translate(_CONTROL), st["size"], st["color"]))
+        body = sum(cap * size for _, size, _ in rows) + sum(sec["line_gap"] * size for _, size, _ in rows[1:])
+        texts[side], heights[side] = rows, max(t, body + 2 * sec["padding"])
+    scale = 1.0
+    if heights["top"] + heights["bottom"] > CANVAS_H - MIN_POSTER_H:  # too much text: everything shrinks to fit
+        scale = (CANVAS_H - MIN_POSTER_H) / (heights["top"] + heights["bottom"])
+    top_h, bot_h = heights["top"] * scale, heights["bottom"] * scale
+    win_w, win_h = CANVAS_W - 2 * t, CANVAS_H - top_h - bot_h
+    pw = max(1.0, min(win_w, win_h * 2 / 3))
+    ph = pw * 1.5
+    px, py = (CANVAS_W - pw) / 2, top_h + (win_h - ph) / 2
+    out = []
+    for side, y0, y1 in (("top", 0.0, py), ("bottom", py + ph, float(CANVAS_H))):
+        rows, sec = texts[side], b[side]
+        if not rows:
+            continue
+        cap = CAP_HEIGHT.get(sec["font"], 0.72)
+        body = sum(cap * s * scale for _, s, _ in rows) + sum(sec["line_gap"] * s * scale for _, s, _ in rows[1:])
+        y = y0 + (y1 - y0 - body) / 2
+        inset = max(t, 30.0)
+        for i, (text, size, colour) in enumerate(rows):
+            size *= scale
+            if i:
+                y += sec["line_gap"] * size
+            if text.strip():
+                out.append({"type": "text", "x": inset, "y": y, "w": CANVAS_W - 2 * inset, "h": cap * size, "text": text,
+                            "font": sec["font"], "font_weight": sec["font_weight"], "font_size": size,
+                            "letter_spacing": sec["letter_spacing"], "color": colour, "align": sec["align"],
+                            "uppercase": sec["uppercase"], "fit": True, "padding": 0, "rotation": 0, "opacity": 1,
+                            "visible": True, "prefilled": True})
+            y += cap * size
+    return {"poster": (px, py, pw, ph), "texts": out}
+
+
+def border_base(original: Image.Image, base: Image.Image, b: dict, box: tuple) -> Image.Image:
+    """The frame in its colour, with the whole poster scaled down from the original in one step inside it."""
+    W, H = base.size
+    sx, sy = W / CANVAS_W, H / CANVAS_H
+    px, py, pw, ph = box
+    x0, y0 = round(px * sx), round(py * sy)
+    w, h = max(1, round(pw * sx)), max(1, round(ph * sy))
+    out = Image.new("RGB", (W, H), b["fill"])
+    poster = crop_2x3(original).resize((w, h), Image.LANCZOS)
+    r = round(min(b["radius"], pw / 2, ph / 2) * sx)
+    if r > 0:
+        big = Image.new("L", (w * 4, h * 4), 0)
+        from PIL import ImageDraw
+        ImageDraw.Draw(big).rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), radius=r * 4, fill=255)
+        out.paste(poster, (x0, y0), big.resize((w, h), Image.LANCZOS))
+    else:
+        out.paste(poster, (x0, y0))
+    return out
 
 
 MARKER = b"placarrd-overlay/1"
@@ -369,7 +500,13 @@ def has_marker(data: bytes) -> bool:
 
 
 def render_to_jpeg(poster_bytes: bytes, layers: list[dict], vars: dict, quality: int = 92) -> bytes:
-    base = normalise_poster(Image.open(io.BytesIO(poster_bytes)))
+    img = Image.open(io.BytesIO(poster_bytes))
+    base = normalise_poster(img)
+    border = merge_borders(layers)
+    if border:  # the frame and poster go first, its text next, then every other layer on top
+        lay = border_layout(border, vars or {})
+        base = border_base(img, base, border, lay["poster"])
+        layers = lay["texts"] + [l for l in layers if not (isinstance(l, dict) and l.get("type") == "border")]
     out = render_layers(base, layers, vars).convert("RGB")
     exif = Image.Exif()
     exif[0x010E] = MARKER.decode()

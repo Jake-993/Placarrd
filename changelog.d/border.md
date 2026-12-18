@@ -1,0 +1,2 @@
+### Added
+- Border layer: a frame round a smaller poster instead of drawing over it, with a text box above and below. Text can run over several lines, each with its own colour and size, and the frame's edges grow to fit it. The whole poster is scaled down from the clean original, so nothing is cropped or covered. Add it with Add → Border or New → Border overlay. It's also in the API as a `border` layer.

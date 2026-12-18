@@ -181,3 +181,38 @@ def test_render_hostile_layers(layer):
 def test_render_rejects_garbage_bytes():
     with pytest.raises(Exception):
         render.render_to_jpeg(b"not an image", [], {})
+
+
+def test_border_frames_a_smaller_poster_with_text_bands():
+    import io as _io
+    from PIL import Image
+    from app import render
+
+    b = {"type": "border", "id": "b", "fill": "#0000FF", "thickness": 30,
+         "bottom": {"text": "New\n\nAdded {x}", "lines": [{"color": "#FFFFFF", "size": 110}, {}, {"color": "#E3A33C", "size": 56}]}}
+    lay = render.border_layout(render.merge_borders([b]), {"x": "today"})
+    px, py, pw, ph = lay["poster"]
+    assert abs(ph - pw * 1.5) < 0.01 and px >= 30 and py >= 30 - 0.01  # whole poster, 2:3, inside the frame
+    assert [t["text"] for t in lay["texts"]] == ["New", "Added today"]  # the blank line is a gap
+    assert lay["texts"][1]["color"] == "#E3A33C" and lay["texts"][1]["font_size"] == 56
+    assert all(t["y"] >= py + ph for t in lay["texts"])  # below the poster
+
+    # no text: just the frame all round
+    plain = render.border_layout(render.merge_borders([{"type": "border", "thickness": 40}]), {})
+    assert plain["poster"][1] >= 40 and not plain["texts"]
+    # a top-slot and a bottom-slot border share one frame
+    both = render.merge_borders([b, {"type": "border", "fill": "#123456", "top": {"text": "#2"}}])
+    assert both["fill"] == "#123456" and both["top"]["text"] == "#2" and both["bottom"]["text"].startswith("New")
+    # a wall of text can't squash the poster below half the canvas
+    huge = render.border_layout(render.merge_borders([{"type": "border", "bottom": {"text": "\n".join("x" * 20), "font_size": 300}}]), {})
+    assert huge["poster"][3] >= render.MIN_POSTER_H - 0.01
+
+    src = Image.new("RGB", (600, 900), (200, 30, 30))
+    buf = _io.BytesIO()
+    src.save(buf, "PNG")
+    out = Image.open(_io.BytesIO(render.render_to_jpeg(buf.getvalue(), [b], {"x": "today"}))).convert("RGB")
+    assert out.size == (1000, 1500)
+    assert out.getpixel((500, 600))[0] > 150  # the poster
+    for xy in ((10, 600), (500, 10), (10, 1490)):  # the frame round it
+        px_ = out.getpixel(xy)
+        assert px_[2] > 200 and px_[0] < 60, (xy, px_)
