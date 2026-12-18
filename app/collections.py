@@ -20,7 +20,7 @@ import logging
 import time
 from datetime import date, datetime, timezone
 
-from . import lists, missing as missing_titles, store
+from . import languages, lists, missing as missing_titles, store
 from .templating import check
 
 log = logging.getLogger("placarrd")
@@ -82,6 +82,7 @@ def normalise(col: dict) -> dict:
                  "schedule": lst.get("schedule") if lst.get("schedule") in SCHEDULES else "daily",
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
     c["missing"] = missing_titles.defaults(c.get("missing"))
+    c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
         c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
     return c
@@ -184,6 +185,31 @@ def starters() -> list[dict]:
 
 
 # ---------------------------------------------------------------- picking titles
+def lang_ok(col: dict, lang) -> bool:
+    """Whether a title's original language passes the collection's filter. Unknown passes."""
+    return not col["languages"] or not lang or lang in col["languages"]
+
+
+def fnv(text: str) -> int:
+    """FNV-1a, 32 bit: the same number in the browser's preview."""
+    h = 0x811C9DC5
+    for b in text.encode():
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def order(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
+    """Sort a collection's titles by its sort setting. Random is shuffled once a day, so it's
+    stable between runs. No field keeps the order given (title order, or the list's order)."""
+    f, d = col["sort"]["field"], col["sort"]["dir"]
+    if f == "random":
+        day = (today or date.today()).isoformat()
+        return sorted(rows, key=lambda r: fnv(f"{col.get('id', '')}:{day}:{r['content_id']}"))
+    if f:  # missing values last; ties keep their order
+        return sorted(rows, key=_sort_key(f, d))
+    return rows
+
+
 def _sort_key(field: str, direction: str):
     def key(row):
         v = (row.get("fields") or {}).get(field)
@@ -199,7 +225,7 @@ def _sort_key(field: str, direction: str):
     return key
 
 
-def pick(col: dict, rows: list[dict]) -> list[dict]:
+def pick(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
     """The titles a rules collection holds today, in order."""
     col = normalise(col)
     conds = [x for x in col["conditions"] if x.get("field")]
@@ -212,16 +238,17 @@ def pick(col: dict, rows: list[dict]) -> list[dict]:
             continue
         if libs and r.get("library_ids") and not libs.intersection(r["library_ids"]):
             continue
+        if not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
+            continue
         res = [check(x, r.get("fields") or {}) for x in conds]
         if all(res) if col["match"] == "all" else any(res):
             out.append(r)
     out.sort(key=lambda r: str(r.get("title") or "").lower())
-    if col["sort"]["field"]:  # missing values last; ties stay in title order
-        out.sort(key=_sort_key(col["sort"]["field"], col["sort"]["dir"]))
+    out = order(col, out, today)
     return out[:col["limit"]] if col["limit"] else out
 
 
-def pick_list(col: dict, rows: list[dict], entries: list[dict]) -> tuple[list[dict], list[dict]]:
+def pick_list(col: dict, rows: list[dict], entries: list[dict], today: date | None = None) -> tuple[list[dict], list[dict]]:
     """Titles on Silo from a list, in the list's order, and the list's titles that aren't on Silo."""
     libs = set(col["libraries"])
     pool = [r for r in rows if (col["applies"] == "both" or r.get("kind") == col["applies"])
@@ -231,15 +258,20 @@ def pick_list(col: dict, rows: list[dict], entries: list[dict]) -> tuple[list[di
     for e in entries:
         if col["applies"] != "both" and e.get("kind") and e["kind"] != col["applies"]:
             continue
+        if not lang_ok(col, e.get("language")):  # the list says which language it's in
+            continue
         r = match.find(e)
         if r is None:
             missing.append(e)
             continue
+        if not e.get("language") and not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
+            continue  # the list didn't say: Silo's (or Radarr's / Sonarr's) language
         if (r.get("fields") or {}).get("placeholder.active"):
             missing.append(e)  # only a placeholder is on Silo: it shows in the collection but still isn't there
         if r["content_id"] not in seen:
             seen.add(r["content_id"])
             members.append(r)
+    members = order(col, members, today)
     return (members[:col["limit"]] if col["limit"] else members), missing
 
 
@@ -295,7 +327,7 @@ def person_title(col: dict, name: str) -> str:
 
 
 def _brief(e: dict) -> dict:
-    return {k: e.get(k) for k in ("kind", "title", "year", "tmdb_id", "tvdb_id", "imdb_id") if e.get(k)} | \
+    return {k: e.get(k) for k in ("kind", "title", "year", "tmdb_id", "tvdb_id", "imdb_id", "language") if e.get(k)} | \
         ({"user": e["user"]["name"]} if e.get("user") else {})
 
 
@@ -503,7 +535,7 @@ class Sync:
             entry.pop("rows", None)
 
     def _sync_rules(self, col: dict, found: dict | None) -> None:
-        self._sync_manual(col, found, pick(col, self.rows))
+        self._sync_manual(col, found, pick(col, self.rows, self.today))
 
     def _read(self, col: dict) -> list[dict]:
         got = read_list(col, self.cfg.get("sources") or {})
@@ -513,7 +545,7 @@ class Sync:
 
     def _sync_read(self, col: dict, found: dict | None) -> None:
         """A list Placarrd reads: the titles already on Silo, kept in the list's order."""
-        members, missing = pick_list(col, self.rows, self._read(col))
+        members, missing = pick_list(col, self.rows, self._read(col), self.today)
         if not self.dry:
             (self.state.get(col["id"]) or {}).pop("people", None)
         self._sync_manual(col, found, members, missing=missing)
@@ -524,7 +556,7 @@ class Sync:
         total = 0
         missing_all = []
         for pid, g in groups.items():
-            members, missing = pick_list(col, self.rows, g["entries"])
+            members, missing = pick_list(col, self.rows, g["entries"], self.today)
             found = existing.get(pid) or []
             for extra in found[1:]:
                 self._remove(extra, f"{col['id']}:{pid}", drop_rows=False)

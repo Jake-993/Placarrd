@@ -156,6 +156,8 @@ There are two kinds:
 
   Lists are read again on the schedule you choose (hourly, daily or weekly). If a read fails, the last good copy is used. The preview shows which titles are on Silo and which aren't.
 
+  **Language and order.** Tick the original languages a collection should hold (the list shows the languages in your library). For lists, the language comes from the list itself where it says (Trakt, Simkl), otherwise from Silo, then Radarr or Sonarr; titles with no language data are kept. A list collection can keep the list's order or be sorted by date added, newest or oldest release, title, IMDb rating, status or **random** (shuffled once a day, so it doesn't change on every run). Rules collections can sort randomly too.
+
   **Missing titles.** For a list Placarrd reads, you can also:
   - **Add a placeholder for each title that isn't on Silo.** It sits in the collection in the list's order, tagged with a label you choose (*Not in library*, *Request needed* or your own). The **Not in library** overlay shows that label on its poster (the value *Why it's a placeholder* in any overlay). Placeholders use the folders from Settings → Coming soon (you can switch its own movies and shows off), and go when the real title arrives or leaves the list.
   - **Add them to Radarr and Sonarr**, optionally searching straight away, with a quality profile and root folder of your choice and at most a set number per run. Titles Radarr or Sonarr already have are left alone, and each is only added once.

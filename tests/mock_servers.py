@@ -85,10 +85,13 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
         rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": 2021 + i % 5,
                  "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?sig=x",
                  "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6]), "library_ids": ["films"],
-                 "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6]} for i, m in enumerate(MOVIES)]
+                 "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6],
+                 "original_language": ["en", "fr", "en", "ko", "en", "es"][i % 6]} for i, m in enumerate(MOVIES)]
     else:
         rows = [{"content_id": f"c{i:05d}", "type": "series", "title": s[0], "year": 2019 + i % 6,
                  "tvdb_id": 1000 + i, "tmdb_id": 3000 + i, "poster_url": f"/art/c{i:05d}.jpg?sig=x", "library_ids": ["tv"],
+                 "original_language": ["en", "en", "da", "en", "en", "ja", "en", "sv", "en", "en"][i % 10],
+                 "show_status": "ended" if s[3] == "ended" else "continuing",
                  "added_at": D(-[400, 300, 3, 200, 500, 100, 250, 700, 5, 365][i % 10])} for i, s in enumerate(SHOWS)]
     page = rows[start:start + limit]
     more = start + limit < len(rows)
@@ -354,7 +357,8 @@ def episodes(seriesId: int):
 
 # ---- list sources (base addresses point here in tests: trakt base_url, seerr url)
 def _tmovie(i, tmdb=None):
-    return {"title": MOVIES[i][0] if i < len(MOVIES) else f"Elsewhere {i}", "year": 2021 + i % 5, "ids": {"tmdb": tmdb or 5000 + i}}
+    return {"title": MOVIES[i][0] if i < len(MOVIES) else f"Elsewhere {i}", "year": 2021 + i % 5, "ids": {"tmdb": tmdb or 5000 + i},
+            "language": ["en", "fr", "en", "ko", "en", "es"][i % 6]}
 
 @app.get("/trakt/movies/{chart}")
 def trakt_movies(chart: str, page: int = 1):

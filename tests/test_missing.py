@@ -38,6 +38,7 @@ class FakeArr:
         if not v or v["kind"] != self.kind:
             return None
         return {"title": v["title"], "year": 2024, ("tmdbId" if self.kind == "movie" else "tvdbId"): key,
+                "originalLanguage": {"name": v.get("lang", "English")},
                 **({"id": 9} if v.get("have") else {})}
 
     def add(self, found, m):
@@ -46,7 +47,7 @@ class FakeArr:
 
 @pytest.fixture
 def arr(monkeypatch):
-    FakeArr.known = {701: {"kind": "movie", "title": "Elsewhere"}, 702: {"kind": "movie", "title": "In Radarr", "have": True},
+    FakeArr.known = {700: {"kind": "movie", "title": "Ailleurs", "lang": "French"}, 701: {"kind": "movie", "title": "Elsewhere"}, 702: {"kind": "movie", "title": "In Radarr", "have": True},
                      703: {"kind": "movie", "title": "Third"}, 901: {"kind": "series", "title": "Far Show"}}
     FakeArr.added, FakeArr.calls = [], 0
     monkeypatch.setattr(missing, "Arr", FakeArr)
@@ -175,3 +176,11 @@ def test_arr_options_endpoint():
     c = TestClient(main.app)
     assert c.get("/api/collections/arr/radarr").status_code == 409
     assert c.get("/api/collections/arr/lidarr").status_code == 404
+
+
+def test_missing_titles_in_other_languages_are_left_out(arr):
+    c = col(placeholders=True, grab=True)
+    c["languages"] = ["en"]
+    got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
+                         lambda s: None, missing.Resolver(CFG))
+    assert [p["id"] for p in got["placeholders"]] == ["701"] and arr.added == [("movie", "Elsewhere", True)]

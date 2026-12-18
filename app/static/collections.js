@@ -43,6 +43,13 @@ function sortKey(r, field, dir) {
   if (n !== null) return [missing ? 1 : 0, 0, dir === "desc" ? -n : n, ""];
   return [missing ? 1 : 0, 1, 0, String(v ?? "").toLowerCase()];
 }
+function fnv(text) {  // the same as collections.fnv in Python: a daily shuffle that matches the server's
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(text)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h;
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const langOk = (col, lang) => !(col.languages || []).length || !lang || col.languages.includes(lang);
 function cmp(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; }
 function pickTitles(col, rows) {
   const conds = (col.conditions || []).filter((c) => c.field);
@@ -51,11 +58,13 @@ function pickTitles(col, rows) {
   let out = rows.filter((r) => {
     if (col.applies !== "both" && r.kind !== col.applies) return false;
     if (libs.size && (r.library_ids || []).length && !r.library_ids.some((l) => libs.has(l))) return false;
+    if (!langOk(col, r.fields?.["silo.language"])) return false;
     const res = conds.map((c) => check(c, r.fields || {}));
     return col.match === "any" ? res.some(Boolean) : res.every(Boolean);
   });
   out.sort((a, b) => String(a.title || "").toLowerCase().localeCompare(String(b.title || "").toLowerCase()));
-  if (col.sort?.field) out.sort((a, b) => cmp(sortKey(a, col.sort.field, col.sort.dir), sortKey(b, col.sort.field, col.sort.dir)));
+  if (col.sort?.field === "random") { const d = today(); out.sort((a, b) => fnv(`${col.id}:${d}:${a.content_id}`) - fnv(`${col.id}:${d}:${b.content_id}`)); }
+  else if (col.sort?.field) out.sort((a, b) => cmp(sortKey(a, col.sort.field, col.sort.dir), sortKey(b, col.sort.field, col.sort.dir)));
   const lim = Number(col.limit) || 0;
   return lim ? out.slice(0, lim) : out;
 }
@@ -172,10 +181,10 @@ function condList(col) {
   return box;
 }
 function sortOptions(col) {
-  const sel = h("select", {}, h("option", { value: "" }, "Title (A to Z)"), fieldOptions(col.applies));
+  const sel = h("select", {}, h("option", { value: "" }, "Title (A to Z)"), h("option", { value: "random" }, "Random (shuffled each day)"), fieldOptions(col.applies));
   for (const o of sel.querySelectorAll("option")) {
     const t = S.meta.types[o.value];
-    if (o.value && !["number", "days_in", "days_ago", "text"].includes(t)) o.remove();
+    if (o.value && o.value !== "random" && !["number", "days_in", "days_ago", "text"].includes(t)) o.remove();
   }
   for (const g of sel.querySelectorAll("optgroup")) if (!g.children.length) g.remove();
   sel.value = col.sort.field || "";
@@ -220,12 +229,13 @@ function drawColEditor() {
     box.append(sec("Include titles when",
       noRules ? h("p", { class: "warn" }, "Add at least one condition. A collection without rules stays empty.") : null,
       h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])),
+      languagePicker(col),
       h("div", { class: "row" }, h("label", {}, "Match"), colSeg(col, "match", [["all", "All of these"], ["any", "Any of these"]])),
       h("div", { style: "margin-top:10px" }, condList(col)),
       h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { col.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawCollections(); } }, "Add a condition")));
     box.append(sec("Order",
       h("div", { class: "row" }, h("label", {}, "Sort by"), sortOptions(col)),
-      col.sort.field ? h("div", { class: "row" }, h("label", {}, ""), colSeg(col, "dir", [["asc", "Lowest first"], ["desc", "Highest first"]], "sort")) : null,
+      col.sort.field && col.sort.field !== "random" ? h("div", { class: "row" }, h("label", {}, ""), colSeg(col, "dir", [["asc", "Lowest first"], ["desc", "Highest first"]], "sort")) : null,
       h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles (0 keeps all)")),
       h("p", { class: "helptext" }, "Titles with no value for the sort go last.")));
   } else {
@@ -275,6 +285,8 @@ function drawColEditor() {
         if (L.preset === "per_user") rows.push(h("p", { class: "helptext" }, "Each person gets their own collection, named from this one. Put {user} in the name where their name goes, for example “{user}'s requests”."));
       }
       rows.push(h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])));
+      rows.push(languagePicker(col, L.provider));
+      rows.push(listOrder(col));
     }
     const sch = h("select", {}, [["hourly", "Every hour"], ["daily", "Every day"], ["weekly", "Every week"]].map(([v, t]) => h("option", { value: v, selected: L.schedule === v }, t)));
     sch.onchange = () => { L.schedule = sch.value; markDirty(); };
@@ -283,7 +295,7 @@ function drawColEditor() {
       h("span", { class: "why" }, readByUs(col) ? (perUser(col) ? "titles each (0 keeps all)" : "titles (0 keeps all)") : "titles at most")));
     box.append(sec("List", ...rows,
       h("p", { class: "helptext" }, readByUs(col)
-        ? "Placarrd reads this list on that schedule and keeps a collection on Silo of the titles you already have, in the list's order. Titles you don't have are listed under Today."
+        ? "Placarrd reads this list on that schedule and keeps a collection on Silo of the titles you already have, in the order above. Titles you don't have are listed under Today."
         : "Silo reads this list itself on that schedule and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
   }
 
@@ -309,6 +321,45 @@ function drawColEditor() {
     anyRow ? h("div", { class: "row" }, h("label", {}, "Show"), colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles in the row")) : null,
     h("p", { class: "helptext" }, anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
   box.append(sec("When it shows", windowEditor(col)));
+}
+/* ---- original language */
+function languagePicker(col, provider) {
+  col.languages ||= [];
+  const names = S.meta.languages || {};
+  const counts = {};
+  for (const r of S.library || []) {
+    if (col.applies !== "both" && r.kind !== col.applies) continue;
+    const l = r.fields?.["silo.language"];
+    if (l) counts[l] = (counts[l] || 0) + 1;
+  }
+  const codes = [...new Set([...col.languages, ...Object.keys(counts)])]
+    .sort((a, b) => (counts[b] || 0) - (counts[a] || 0) || (names[a] || a).localeCompare(names[b] || b));
+  const open = C.langOpen === col.id;
+  const shown = open ? codes : codes.filter((c, i) => i < 8 || col.languages.includes(c));
+  const set = new Set(col.languages);
+  const box = h("div", { class: "lib-checks langs" }, shown.map((c) => h("label", { class: "check" },
+    h("input", { type: "checkbox", checked: set.has(c), onchange: (e) => {
+      if (e.target.checked) set.add(c); else set.delete(c);
+      col.languages = [...set].sort(); markDirty(); drawCollections();
+    } }), names[c] || c, counts[c] ? h("span", { class: "why" }, ` ${counts[c]}`) : null)),
+    codes.length > shown.length || open ? h("button", { class: "tool", onclick: () => { C.langOpen = open ? null : col.id; drawColEditor(); } }, open ? "Fewer" : `${codes.length - shown.length} more`) : null);
+  const where = !provider ? "Silo's language for each title (or Radarr's or Sonarr's)."
+    : provider === "trakt" || provider === "simkl" ? "The language the list gives each title, else Silo's (or Radarr's or Sonarr's)."
+    : "This list doesn't say, so Silo's language for each title is used (or Radarr's or Sonarr's).";
+  return [h("div", { class: "row" }, h("label", {}, "Language")), codes.length ? box : h("p", { class: "helptext" }, "No language data yet. Connect Silo to see your library's languages."),
+    h("p", { class: "helptext" }, (set.size ? "Only titles in these original languages. " : "None ticked: any language. ") + where)];
+}
+/* ---- the order a list collection's titles go in */
+const LIST_ORDERS = [["", "asc", "The list's order"], ["silo.added_ago", "asc", "Recently added to Silo"], ["silo.released_ago", "asc", "Newest release"],
+  ["silo.released_ago", "desc", "Oldest release"], ["silo.title", "asc", "Title (A to Z)"], ["silo.rating_imdb", "desc", "IMDb rating"],
+  ["silo.status", "asc", "Status (continuing shows first)"], ["random", "asc", "Random (shuffled each day)"]];
+function listOrder(col) {
+  col.sort ||= { field: "", dir: "asc" };
+  const at = LIST_ORDERS.findIndex(([f, d]) => f === col.sort.field && (f === "" || f === "random" || d === col.sort.dir));
+  const sel = h("select", {}, LIST_ORDERS.map(([, , t], i) => h("option", { value: i, selected: i === at }, t)),
+    at < 0 ? h("option", { value: -1, selected: true }, `By ${fieldMeta(col.sort.field)?.label || col.sort.field}`) : null);
+  sel.onchange = () => { const o = LIST_ORDERS[+sel.value]; if (o) { col.sort = { field: o[0], dir: o[1] }; markDirty(); drawCollections(); } };
+  return h("div", { class: "row" }, h("label", {}, "Order"), sel);
 }
 /* ---- titles on the list that aren't on Silo */
 async function loadArr(app) {
@@ -349,7 +400,7 @@ function missingSection(col, tick) {
     if (!ph.enabled) out.push(h("p", { class: "warn" }, "Placeholders need their folders set up first: ", h("a", { href: "/settings/placeholders" }, "Settings → Coming soon"), ". Turn it on there (you can switch off its own movies and shows)."));
     out.push(h("div", { class: "row" }, h("label", {}, "Label"), colInput(M, "label", { list: "missingLabels", placeholder: "Not in library" }), labels));
     out.push(h("div", { class: "row" }, h("label", {}, "At most"), ...num("max_placeholders", 100, "placeholders")));
-    out.push(h("p", { class: "helptext" }, "They sit in the collection in the list's order, and go when the real title arrives or leaves the list. Overlays can show the label with the “Why it's a placeholder” value (the Not in library overlay does)."
+    out.push(h("p", { class: "helptext" }, "They sit in the collection with the titles you have, and go when the real title arrives or leaves the list. Overlays can show the label with the “Why it's a placeholder” value (the Not in library overlay does)."
       + (st.placeholders ? ` ${st.placeholders.length} at the last sync.` : "")));
   }
   out.push(h("div", { class: "tick-row" }, tick(M, "grab", "Add them to Radarr and Sonarr")));
@@ -436,7 +487,7 @@ function posterGrid(items) {
 }
 let listPrevT = null;
 function drawListPreview(col, box, refresh = false) {
-  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name]);
+  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.sort]);
   const paint = (res) => {
     if (curCol() !== col) return;
     box.innerHTML = "";

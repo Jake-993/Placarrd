@@ -172,8 +172,10 @@ class Resolver:
                 if ident:
                     ids = {k: str(v) for k, v in (("tmdb_id", f.get("tmdbId")), ("tvdb_id", f.get("tvdbId")),
                                                   ("imdb_id", f.get("imdbId"))) if v}
+                    from .languages import code
                     out = {"found": True, "at": time.time(), "kind": kind, "id": str(ident), "title": f.get("title"),
-                           "year": f.get("year"), "ids": ids, "in_arr": bool(f.get("id")), "lookup": f}
+                           "year": f.get("year"), "ids": ids, "in_arr": bool(f.get("id")), "lookup": f,
+                           "language": code(f.get("originalLanguage"))}
                     break
         self.cache[key] = out
         self.changed = True
@@ -199,6 +201,9 @@ def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, sa
         got = resolver.resolve(e)
         if not got:
             continue
+        langs = col.get("languages") or []
+        if langs and not e.get("language") and got.get("language") and got["language"] not in langs:
+            continue  # the list didn't say, Radarr/Sonarr did: not a language this collection wants
         key = f"{got['kind']}:{got['id']}"
         if m["placeholders"] and len(out["placeholders"]) < m["max_placeholders"]:
             out["placeholders"].append({"kind": got["kind"], "id": got["id"], "title": got["title"], "year": got.get("year"),
