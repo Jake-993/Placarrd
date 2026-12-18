@@ -38,6 +38,17 @@ FIELDS = {
         ("silo.networks", "Networks", "list", "series", ["Channel 4"]),
         ("silo.language", "Original language (code: en, fr, ja)", "text", "both", "en"),
         ("silo.status", "Show status (continuing, ended)", "text", "series", "continuing"),
+        # read from the files (app/quality.py): a movie's best version, or what most of a show's episodes have
+        ("silo.resolution", "Resolution (2160, 1080, 720…)", "number", "both", 2160),
+        ("silo.quality", "Quality (4K, 1080p, 720p, SD)", "text", "both", "4K"),
+        ("silo.hdr", "HDR (Dolby Vision, HDR10+, HDR10, HLG)", "text", "both", "Dolby Vision"),
+        ("silo.dolby_vision", "Dolby Vision", "bool", "both", True),
+        ("silo.atmos", "Dolby Atmos", "bool", "both", True),
+        ("silo.audio", "Audio codec (TrueHD, DTS, DD+…)", "text", "both", "TrueHD"),
+        ("silo.channels", "Audio channels (7.1, 5.1, 2.0)", "text", "both", "7.1"),
+        ("silo.video_codec", "Video codec (HEVC, H.264, AV1)", "text", "both", "HEVC"),
+        ("silo.format", "Quality in one (4K DV Atmos)", "text", "both", "4K DV Atmos"),
+        ("silo.versions", "Number of versions (files)", "number", "movie", 1),
     ],
     "sonarr": [
         ("sonarr.premiere_in", "Days until next season premieres", "days_in", "series", 5),

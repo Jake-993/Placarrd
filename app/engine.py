@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import collections, labels, languages, placeholders, store
+from . import collections, labels, languages, placeholders, quality, store
 from .clients import Silo
 from .render import fill_template, has_marker, render_to_jpeg
 from .sources import gather
@@ -104,6 +104,7 @@ def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
     ids = _ids(it)
     fields = {"silo.title": it.get("title"), "silo.year": it.get("year"), "silo.type": kind, **_silo_dates(it, clock),
               **_silo_extras(it)}
+    fields.update(quality.series_fields(it["content_id"]) if kind == "series" else quality.title_fields(it.get("versions")))
     matched = []
     for src, idx in indexes.items():
         got = idx.get(ids, kind)
@@ -167,12 +168,19 @@ def fetch_inputs(cfg: dict) -> tuple[list, dict, dict]:
     from concurrent.futures import ThreadPoolExecutor
     lib = cfg["silo"].get("library_id") or None
     kinds = [k for k in ("series", "movie") if cfg["silo"].get("movies" if k == "movie" else "series", True)]
-    with ThreadPoolExecutor(max_workers=len(kinds) + 1) as ex:
+    episodes = "series" in kinds and quality.needs_episodes(cfg)
+    with ThreadPoolExecutor(max_workers=len(kinds) + 2) as ex:
         # one Silo client each: a requests session isn't safe to share between threads
         silo_jobs = [(k, ex.submit(silo_client(cfg).list_items, k, lib)) for k in kinds]
+        ep_job = ex.submit(silo_client(cfg).list_items, "episode", lib) if episodes else None
         src_job = ex.submit(gather, cfg["sources"], cfg["timezone"])
         items = [(k, it) for k, job in silo_jobs for it in job.result()]
         indexes, errors = src_job.result()
+        if ep_job:
+            try:
+                quality.save_series(quality.by_series(ep_job.result()))
+            except Exception as e:  # shows keep the quality the last run saw
+                errors["silo"] = "Couldn’t read episodes for show quality: " + short_error(e)
     items = [(k, it) for k, it in items if isinstance(it, dict) and it.get("content_id")]  # skip malformed rows
     LAST.update(indexes=indexes, full=True)
     where = {}
