@@ -106,6 +106,31 @@ async def upload(cid: str, type: str = Form(...), image: UploadFile = File(...))
     (UPLOADS / f"{cid}.jpg").write_bytes(data)
     return {"ok": True}
 
+# watch state, for placeholder play clearing
+UNWATCHED = []
+
+@app.get("/api/v2/profiles")
+def profiles(): return {"items": [{"id": "p1", "name": "Main"}]}
+
+@app.get("/api/v2/admin/playback-history")
+def playback_history(media_item_id: str = "", series_id: str = "", completed: str = "all", limit: int = 50, ended_after: str = ""):
+    rows = [{"user_id": "1", "profile_id": "p1", "media_item_id": media_item_id or "ep", "ended_at": D(-1)},
+            {"user_id": "2", "profile_id": "q9", "media_item_id": media_item_id or "ep", "ended_at": D(0)}]
+    return {"items": [r for r in rows if not ended_after or r["ended_at"] > ended_after], "page": {"has_more": False}}
+
+@app.delete("/api/v2/watched/{cid}", status_code=204)
+def unwatched(cid: str, request: Request):
+    UNWATCHED.append((cid, request.headers.get("x-profile-id"), request.headers.get("authorization")))
+
+@app.get("/mock/unwatched")
+def list_unwatched(): return UNWATCHED
+
+@app.post("/api/v2/admin/users/{uid}/impersonate")
+def impersonate(uid: str): return {"access_token": f"imp-{uid}", "refresh_token": "r", "expires_in": 900}
+
+@app.post("/api/v2/auth/impersonation/end", status_code=204)
+def end_imp(): return None
+
 @app.get("/sonarr/api/v3/tag")
 def stags(): return [{"id": 1, "label": "4k"}, {"id": 2, "label": "kids"}]
 
