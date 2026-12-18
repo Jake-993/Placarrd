@@ -454,17 +454,17 @@ function preset(kind) {
     case "text": return [text({ x: 200, y: 700, w: 600, h: 100 })];
     case "rect": return [{ ...base, type: "rect", name: "Rectangle", x: 350, y: 650, w: 300, h: 200, fill: pal[0], radius: 0, stroke: "#000000", stroke_width: 0 }];
     case "pill": {
-      const t = text({ name: "Pill label", x: 36, y: 420, w: 928, h: 124, font_size: 62, letter_spacing: 60, color: "#111111", padding: 52 });
-      return [{ ...base, type: "rect", name: "Pill", x: 36, y: 420, w: 928, h: 124, fill: pal[0], radius: 62, stroke: "#000000", stroke_width: 0, hug: t.id }, t];
+      const t = text({ name: "Pill label", x: 30, y: 420, w: 940, h: 150, font: "narrow", font_size: 100, letter_spacing: 20, color: "#111111", padding: 56 });
+      return [{ ...base, type: "rect", name: "Pill", x: 30, y: 420, w: 940, h: 150, fill: pal[0], radius: 75, stroke: "#000000", stroke_width: 0, hug: t.id }, t];
     }
     case "ellipse": return [{ ...base, type: "ellipse", name: "Circle", x: 400, y: 650, w: 200, h: 200, fill: pal[0], stroke: "#000000", stroke_width: 0 }];
     case "ribbon": {
-      const geo = { x: 300, y: 180, w: 920, h: 120, rotation: 45 };
+      const geo = { x: 280, y: 185, w: 920, h: 150, rotation: 45 };
       return [{ ...base, ...geo, type: "rect", name: "Ribbon", fill: pal[0], radius: 0, stroke: "#000000", stroke_width: 0 },
-        text({ ...geo, name: "Ribbon label", text: "Label", font_weight: 900, font_size: 56, letter_spacing: 90, color: "#111111", padding: 235 })];
+        text({ ...geo, name: "Ribbon label", text: "Label", font: "narrow", font_size: 92, letter_spacing: 30, color: "#111111", padding: 185 })];
     }
-    case "band": return [{ ...base, type: "rect", name: "Band", x: 0, y: 1350, w: 1000, h: 150, fill: "#0E0D0C", radius: 0, stroke: "#000000", stroke_width: 0, opacity: 0.94 },
-      text({ name: "Band label", x: 36, y: 1350, w: 928, h: 150, font_size: 76, font_weight: 900, letter_spacing: 30 })];
+    case "band": return [{ ...base, type: "rect", name: "Band", x: 0, y: 1320, w: 1000, h: 180, fill: "#0E0D0C", radius: 0, stroke: "#000000", stroke_width: 0, opacity: 0.94 },
+      text({ name: "Band label", x: 30, y: 1320, w: 940, h: 180, font: "narrow", font_size: 120, letter_spacing: 10 })];
     case "gradient": return [{ ...base, type: "gradient", name: "Fade", x: 0, y: 1000, w: 1000, h: 500, fill: "#000000", from_opacity: 0, to_opacity: 0.85, direction: "vertical" }];
     case "image": return [{ ...base, type: "image", name: "Image", x: 380, y: 680, w: 240, h: 140, asset: "", fit_mode: "contain" }];
   }
@@ -1304,12 +1304,12 @@ function styleLayers(style, text, color) {
   const ink = inkFor(color);
   if (style === "tag") {
     const base = { rotation: 0, opacity: 1, visible: true }, tid = uid();
-    return [{ ...base, id: uid(), type: "rect", name: "Tag", x: 36, y: 178, w: 520, h: 100, fill: color, radius: 10, stroke: "#000000", stroke_width: 0, hug: tid },
-      { ...base, id: tid, type: "text", name: "Tag label", text, font: "inter", font_weight: 900, font_size: 60, letter_spacing: 110, color: ink,
-        align: "left", uppercase: true, fit: true, padding: 30, x: 36, y: 178, w: 520, h: 100 }];
+    return [{ ...base, id: uid(), type: "rect", name: "Tag", x: 30, y: 200, w: 600, h: 140, fill: color, radius: 12, stroke: "#000000", stroke_width: 0, hug: tid },
+      { ...base, id: tid, type: "text", name: "Tag label", text, font: "narrow", font_weight: 700, font_size: 100, letter_spacing: 40, color: ink,
+        align: "left", uppercase: true, fit: true, padding: 34, x: 30, y: 200, w: 600, h: 140 }];
   }
   const ls = preset(style === "pill" ? "pill" : style);
-  if (style === "pill") ls.forEach((l) => { l.x = 36; l.y = 36; if (l.type === "text") l.align = "left"; });
+  if (style === "pill") ls.forEach((l) => { l.x = 30; l.y = 30; if (l.type === "text") l.align = "left"; });
   ls[0].fill = color;
   if (style === "band") ls[0].opacity = 1;
   const t = ls[ls.length - 1];
