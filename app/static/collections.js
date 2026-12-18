@@ -1,0 +1,292 @@
+/* Placarrd — Collections page. Uses the helpers and state from app.js. */
+"use strict";
+
+const C = { id: null, starters: null, status: {}, libs: null, libErr: "" };
+const cols = () => (S.cfg.collections ||= []);
+const curCol = () => cols().find((c) => c.id === C.id) || cols()[0];
+function colSlug(c) {
+  const base = slugify(c.name) || c.id;
+  const same = cols().filter((o) => slugify(o.name) === base);
+  return same.length > 1 ? `${base}-${same.indexOf(c) + 1}` : base;
+}
+const findCol = (key) => cols().find((c) => colSlug(c) === key || c.id === key);
+const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top rated", now_playing: "Now playing (movies)",
+  upcoming: "Upcoming (movies)", airing_today: "Airing today (shows)", on_the_air: "On the air (shows)" };
+
+function newCollection(p = {}) {
+  return { id: uid(), name: "New collection", kind: "rules", enabled: true, applies: "both", match: "all",
+    conditions: [{ field: "", op: "lte", value: "" }], sort: { field: "", dir: "asc" }, limit: 50, libraries: [],
+    show_in_tab: true, hide_empty: true, description: "",
+    ...JSON.parse(JSON.stringify(p)),
+    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", ...(p.list || {}) } };
+}
+
+/* ------------------------------------------------- what a collection holds */
+function sortKey(r, field, dir) {
+  let v = r.fields?.[field];
+  if (Array.isArray(v)) v = v.length ? v[0] : null;
+  const missing = v === null || v === undefined || v === "";
+  const n = num(v);
+  if (n !== null) return [missing ? 1 : 0, 0, dir === "desc" ? -n : n, ""];
+  return [missing ? 1 : 0, 1, 0, String(v ?? "").toLowerCase()];
+}
+function cmp(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; }
+function pickTitles(col, rows) {
+  const conds = (col.conditions || []).filter((c) => c.field);
+  if (col.kind !== "rules" || !conds.length) return [];
+  const libs = new Set(col.libraries || []);
+  let out = rows.filter((r) => {
+    if (col.applies !== "both" && r.kind !== col.applies) return false;
+    if (libs.size && (r.library_ids || []).length && !r.library_ids.some((l) => libs.has(l))) return false;
+    const res = conds.map((c) => check(c, r.fields || {}));
+    return col.match === "any" ? res.some(Boolean) : res.every(Boolean);
+  });
+  out.sort((a, b) => String(a.title || "").toLowerCase().localeCompare(String(b.title || "").toLowerCase()));
+  if (col.sort?.field) out.sort((a, b) => cmp(sortKey(a, col.sort.field, col.sort.dir), sortKey(b, col.sort.field, col.sort.dir)));
+  const lim = Number(col.limit) || 0;
+  return lim ? out.slice(0, lim) : out;
+}
+
+/* ---------------------------------------------------------------- the rail */
+function colSummary(col) {
+  const st = C.status[col.id] || {};
+  if (!col.enabled) return "Off";
+  if (col.kind === "list") {
+    const what = col.list.provider === "tmdb" ? `TMDB ${TMDB_PRESETS[col.list.preset] || col.list.preset}` : col.list.provider === "mdblist" ? "MDBList list" : "TMDB list";
+    return `${what} · synced by Silo`;
+  }
+  const n = S.library ? pickTitles(col, S.library).length : null;
+  return (n === null ? "" : `${n} title${n === 1 ? "" : "s"} today`) + (st.error ? " · problem" : "");
+}
+function drawColRail() {
+  const ol = $("#colList");
+  ol.innerHTML = "";
+  for (const col of cols()) {
+    const sw = h("button", { class: "switch" + (col.enabled ? " on" : ""), title: col.enabled ? "On" : "Off", onclick: (e) => {
+      e.stopPropagation(); col.enabled = !col.enabled; markDirty(); drawCollections(); } });
+    ol.append(h("li", { class: (col.id === C.id ? "on" : "") + (col.enabled ? "" : " off"), onclick: () => { C.id = col.id; drawCollections(); syncUrl(true); } },
+      h("span", { class: "nm" }, col.name), sw, h("span", { class: "eg" }, colSummary(col))));
+  }
+  if (!cols().length) ol.append(h("li", { class: "empty-li" }, h("span", { class: "eg" }, "No collections yet")));
+}
+function colAction(act) {
+  const list = cols();
+  const i = list.findIndex((c) => c.id === C.id);
+  if (i < 0) return;
+  if (act === "up" && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
+  if (act === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
+  if (act === "dup") { const c = newCollection({ ...list[i], id: undefined, name: list[i].name + " copy" }); c.id = uid(); list.splice(i + 1, 0, c); C.id = c.id; }
+  if (act === "del") {
+    if (!confirm(`Delete “${list[i].name}”? Its collection on Silo is removed at the next sync.`)) return;
+    list.splice(i, 1); C.id = list[Math.min(i, list.length - 1)]?.id || null;
+  }
+  markDirty(); drawCollections();
+}
+async function drawColNewMenu() {
+  const m = $("#newColMenu");
+  m.innerHTML = "";
+  C.starters ||= await api("/api/collections/starters").catch(() => []);
+  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; cols().push(c); C.id = c.id; markDirty(); drawCollections(); syncUrl(true); m.classList.remove("open"); };
+  m.append(h("button", { onclick: () => add({}) }, "Blank collection"));
+  const groups = [["From your services", C.starters.filter((s) => s.kind === "rules")], ["Lists Silo keeps up to date", C.starters.filter((s) => s.kind === "list")]];
+  for (const [label, items] of groups) {
+    m.append(h("div", { class: "menu-sep" }, label));
+    for (const s of items) {
+      const on = s.needs === "silo" || S.cfg.sources[s.needs]?.enabled;
+      const src = S.meta.sources.find((x) => x.key === s.needs);
+      m.append(h("button", { title: s.about || "", onclick: () => add(s) }, h("span", {}, s.name),
+        !on && src ? h("span", { class: "why" }, `${src.name} is off`) : null));
+    }
+  }
+}
+
+/* -------------------------------------------------------------- the editor */
+function colSeg(col, key, opts, sub) {
+  const obj = sub ? col[sub] : col;
+  return h("div", { class: "seg" }, opts.map(([v, t]) => h("button", { class: obj[key] === v ? "on" : "",
+    onclick: () => { obj[key] = v; markDirty(); drawCollections(); } }, t)));
+}
+function colInput(obj, key, attrs = {}, redraw = false) {
+  const x = h(attrs.textarea ? "textarea" : "input", { type: "text", ...attrs, textarea: null });
+  x.value = obj[key] ?? "";
+  x.addEventListener("input", () => { obj[key] = attrs.type === "number" ? (x.value === "" ? 0 : Number(x.value)) : x.value; markDirty(); drawColRail(); if (!redraw) drawColPreview(); if (key === "name") syncUrl(false); });
+  if (redraw) x.addEventListener("change", drawCollections);
+  return x;
+}
+function condList(col) {
+  const box = h("div", { class: "conds" });
+  col.conditions ||= [];
+  col.conditions.forEach((c, i) => {
+    if (i > 0) box.append(h("div", { class: "joiner" }, col.match === "any" ? "or" : "and"));
+    const m = fieldMeta(c.field);
+    const fsel = h("select", {}, h("option", { value: "" }, "Choose a value…"), fieldOptions(col.applies));
+    fsel.value = c.field || "";
+    fsel.onchange = () => { c.field = fsel.value; const ops = opsFor(S.meta.types[c.field]); if (!ops.some(([k]) => k === c.op)) c.op = ops[0][0]; markDirty(); drawCollections(); };
+    const osel = h("select", {}, opsFor(m?.type).map(([k, t]) => h("option", { value: k, selected: k === c.op }, t)));
+    osel.onchange = () => { c.op = osel.value; markDirty(); drawCollections(); };
+    const needsVal = !["exists", "missing", "true", "false"].includes(c.op);
+    const numeric = m && (m.type === "number" || m.type.startsWith("days")) && c.op !== "one_of";
+    const valIn = (key, ph) => colInput(c, key, { type: numeric ? "number" : "text", step: "any", placeholder: ph });
+    const unit = m && m.type.startsWith("days") ? "days" : m?.type === "list" || c.op === "one_of" ? "comma separated" : "";
+    const off = m && m.source !== "silo" && !S.cfg.sources[m.source]?.enabled ? h("div", { class: "off" }, `${m.source_name} is off. Turn it on in Settings.`) : null;
+    box.append(h("div", { class: "cond" },
+      h("button", { class: "tool x", title: "Remove", onclick: () => { col.conditions.splice(i, 1); markDirty(); drawCollections(); } }, "Remove"),
+      fsel, needsVal ? h("div", { class: c.op === "between" ? "two" : "" }, osel, h("div", { class: c.op === "between" ? "two" : "" },
+        valIn("value", unit || "value"), c.op === "between" ? valIn("value2", "and") : null)) : osel, off));
+  });
+  return box;
+}
+function sortOptions(col) {
+  const sel = h("select", {}, h("option", { value: "" }, "Title (A to Z)"), fieldOptions(col.applies));
+  for (const o of sel.querySelectorAll("option")) {
+    const t = S.meta.types[o.value];
+    if (o.value && !["number", "days_in", "days_ago", "text"].includes(t)) o.remove();
+  }
+  for (const g of sel.querySelectorAll("optgroup")) if (!g.children.length) g.remove();
+  sel.value = col.sort.field || "";
+  sel.onchange = () => { col.sort.field = sel.value; markDirty(); drawCollections(); };
+  return sel;
+}
+async function loadSiloLibraries() {
+  if (C.libs || C.libErr) return;
+  try { C.libs = await api("/api/silo/libraries"); } catch (e) { C.libErr = e.message; }
+  if (S.view === "collections") drawColEditor();
+}
+function libraryPicker(col) {
+  if (!C.libs) return h("p", { class: "helptext" }, C.libErr ? `Couldn't read Silo's libraries: ${C.libErr}` : "Loading Silo's libraries…");
+  const set = new Set(col.libraries || []);
+  return h("div", { class: "lib-checks" },
+    C.libs.map((l) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: set.has(l.id), onchange: (e) => {
+      if (e.target.checked) set.add(l.id); else set.delete(l.id);
+      col.libraries = C.libs.map((x) => x.id).filter((id) => set.has(id)); markDirty(); drawCollections();
+    } }), l.name)),
+    h("p", { class: "helptext" }, set.size ? "Only titles from these libraries." : col.kind === "list" ? "None ticked: every library that suits it." : "None ticked: whichever libraries its titles are in."));
+}
+function drawColEditor() {
+  const box = $("#colEditor");
+  box.innerHTML = "";
+  const col = curCol();
+  if (!col) {
+    box.append(h("div", { class: "blank" }, h("h2", {}, "No collections yet"),
+      h("p", {}, "A collection is a shelf of titles on Silo, kept up to date on every run. Pick one from ", h("b", {}, "New"), " to start: most watched, coming soon, leaving soon, new seasons, a TMDB chart or any list link.")));
+    return;
+  }
+  C.id = col.id;
+  const st = C.status[col.id] || {};
+  box.append(sec("Collection",
+    h("div", { class: "row" }, h("label", {}, "Name"), colInput(col, "name")),
+    h("div", { class: "row" }, h("label", {}, "About"), colInput(col, "description", { placeholder: "Optional. Shown on Silo." })),
+    h("div", { class: "row" }, h("label", {}, "Titles"), colSeg(col, "kind", [["rules", "Pick with rules"], ["list", "Follow a list"]])),
+    st.error ? h("p", { class: "warn", style: "margin-top:10px" }, `Last sync: ${st.error}`) : null));
+
+  if (col.kind === "rules") {
+    const noRules = !col.conditions.some((c) => c.field);
+    box.append(sec("Include titles when",
+      noRules ? h("p", { class: "warn" }, "Add at least one condition. A collection without rules stays empty.") : null,
+      h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])),
+      h("div", { class: "row" }, h("label", {}, "Match"), colSeg(col, "match", [["all", "All of these"], ["any", "Any of these"]])),
+      h("div", { style: "margin-top:10px" }, condList(col)),
+      h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { col.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawCollections(); } }, "Add a condition")));
+    box.append(sec("Order",
+      h("div", { class: "row" }, h("label", {}, "Sort by"), sortOptions(col)),
+      col.sort.field ? h("div", { class: "row" }, h("label", {}, ""), colSeg(col, "dir", [["asc", "Lowest first"], ["desc", "Highest first"]], "sort")) : null,
+      h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles (0 keeps all)")),
+      h("p", { class: "helptext" }, "Titles with no value for the sort go last.")));
+  } else {
+    const L = col.list;
+    const prov = h("select", {}, [["tmdb", "A TMDB chart"], ["tmdb-list", "A public TMDB list"], ["mdblist", "An MDBList list"]].map(([v, t]) => h("option", { value: v, selected: L.provider === v }, t)));
+    prov.onchange = () => { L.provider = prov.value; markDirty(); drawCollections(); };
+    const rows = [h("div", { class: "row" }, h("label", {}, "Source"), prov)];
+    if (L.provider === "tmdb") {
+      const pre = h("select", {}, Object.entries(TMDB_PRESETS).map(([v, t]) => h("option", { value: v, selected: L.preset === v }, t)));
+      pre.onchange = () => { L.preset = pre.value; markDirty(); drawCollections(); };
+      rows.push(h("div", { class: "row" }, h("label", {}, "Chart"), pre));
+      if (["trending"].includes(L.preset)) {
+        rows.push(h("div", { class: "row" }, h("label", {}, "Show"), colSeg(col, "media_type", [["all", "Both"], ["movie", "Movies"], ["tv", "Shows"]], "list")));
+        rows.push(h("div", { class: "row" }, h("label", {}, "Period"), colSeg(col, "time_window", [["day", "Today"], ["week", "This week"]], "list")));
+      }
+    } else {
+      rows.push(h("div", { class: "row" }, h("label", {}, "Link"), colInput(L, "url", { placeholder: L.provider === "mdblist" ? "https://mdblist.com/lists/…" : "https://www.themoviedb.org/list/…" })));
+      if (L.provider === "mdblist") rows.push(h("p", { class: "helptext" }, "Public lists need no key. For private lists, add your own MDBList API key in Silo under Admin → Integrations → Providers."));
+    }
+    const sch = h("select", {}, [["hourly", "Every hour"], ["daily", "Every day"], ["weekly", "Every week"]].map(([v, t]) => h("option", { value: v, selected: L.schedule === v }, t)));
+    sch.onchange = () => { L.schedule = sch.value; markDirty(); };
+    rows.push(h("div", { class: "row" }, h("label", {}, "Refresh"), sch));
+    rows.push(h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles at most")));
+    box.append(sec("List", ...rows,
+      h("p", { class: "helptext" }, "Silo reads this list itself on that schedule and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
+  }
+
+  const tick = (key, label, help) => h("label", { class: "check", title: help || "" },
+    h("input", { type: "checkbox", checked: !!col[key], onchange: (e) => { col[key] = e.target.checked; markDirty(); drawCollections(); } }), label);
+  box.append(sec("On Silo",
+    h("div", { class: "row" }, h("label", {}, "Libraries")), libraryPicker(col),
+    h("div", { style: "margin-top:10px;display:grid;gap:8px" },
+      tick("show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo."),
+      col.kind === "rules" ? tick("hide_empty", "Hide it while nothing matches") : null),
+    h("p", { class: "helptext" }, "Home and library rows for collections come in the next update.")));
+}
+function drawColPreview() {
+  const box = $("#colPreview");
+  box.innerHTML = "";
+  const col = curCol();
+  if (!col) return;
+  const st = C.status[col.id] || {};
+  const head = h("div", { class: "panel-head" }, "Today");
+  if (col.kind === "list") {
+    box.append(head, h("div", { class: "col-note" },
+      h("p", {}, "Silo fills this one from the list and only shows titles you already have."),
+      st.silo_id ? h("p", {}, `On Silo${st.count != null ? ` · ${st.count} titles at the last check` : ""}.`) : h("p", {}, "It's created on Silo at the next sync.")));
+    return;
+  }
+  if (!S.library) {
+    box.append(head, h("div", { class: "col-note" }, h("p", {}, S.libErrors && Object.keys(S.libErrors).length ? "" : "Connect Silo in Settings to see which of your titles this collection would hold.")));
+    return;
+  }
+  const got = pickTitles(col, S.library);
+  box.append(h("div", { class: "panel-head" }, `Today · ${got.length} title${got.length === 1 ? "" : "s"}`));
+  if (!got.length) {
+    box.append(h("div", { class: "col-note" }, h("p", {}, (col.conditions || []).some((c) => c.field) ? "Nothing in your library matches right now." + (col.hide_empty ? " It stays hidden on Silo until something does." : "") : "Add a condition to see what it would hold.")));
+    return;
+  }
+  const grid = h("div", { class: "col-grid" });
+  const sf = col.sort?.field;
+  for (const r of got.slice(0, 120)) {
+    const v = sf ? r.fields?.[sf] : null;
+    grid.append(h("figure", { title: `${r.title} (${r.year || "?"})` },
+      h("img", { loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=150`, alt: "" }),
+      h("figcaption", {}, h("span", {}, r.title), sf && v != null && v !== "" ? h("span", { class: "why" }, `${fieldMeta(sf)?.label || sf}: ${plain(v)}`) : null)));
+  }
+  box.append(grid);
+  if (got.length > 120) box.append(h("p", { class: "helptext", style: "padding:0 14px 14px" }, `And ${got.length - 120} more.`));
+}
+function drawCollections() {
+  drawColRail(); drawColEditor(); drawColPreview();
+  const n = cols().filter((c) => c.enabled).length;
+  $("#colSub").textContent = n ? `${n} collection${n === 1 ? "" : "s"} on · synced to Silo on every run` : "Shelves of titles on Silo, kept up to date on every run.";
+}
+async function openCollections() {
+  drawCollections();
+  loadSiloLibraries();
+  drawColNewMenu();
+  C.status = await api("/api/collections/status").catch(() => ({}));
+  if (!S.library) {
+    try { const res = await api("/api/library"); S.library = res.rows; S.libErrors = res.errors || {}; } catch {}
+  }
+  if (S.view === "collections") drawCollections();
+}
+async function syncCollections(dry) {
+  if (S.dirty) await save();
+  if (S.dirty) return;
+  try {
+    await api("/api/collections/sync", { method: "POST", body: { dry } });
+    toast(dry ? "Dry run started. See Activity for what would change." : "Syncing collections. Progress is on the Activity page.");
+    watchRun();
+  } catch (e) { toast(e.message, true); }
+}
+function initCollections() {
+  $("#newColBtn").onclick = (e) => { e.stopPropagation(); $$(".menu").forEach((x) => x !== $("#newColMenu") && x.classList.remove("open")); $("#newColMenu").classList.toggle("open"); };
+  $$("#view-collections .rail-tools button[data-col]").forEach((b) => (b.onclick = () => colAction(b.dataset.col)));
+  $("#colSyncBtn").onclick = () => syncCollections(false);
+  $("#colDryBtn").onclick = () => syncCollections(true);
+}

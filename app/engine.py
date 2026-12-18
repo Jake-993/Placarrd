@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import labels, placeholders, store
+from . import collections, labels, placeholders, store
 from .clients import Silo
 from .render import fill_template, has_marker, render_to_jpeg
 from .sources import gather
@@ -66,6 +66,24 @@ def _silo_dates(it: dict, clock) -> dict:
     return out
 
 
+SILO_EXTRAS = {"genres": "silo.genres", "content_rating": "silo.content_rating", "rating_imdb": "silo.rating_imdb",
+               "rating_tmdb": "silo.rating_tmdb", "rating_rt_critic": "silo.rating_rt_critic",
+               "rating_rt_audience": "silo.rating_rt_audience", "studios": "silo.studios", "networks": "silo.networks"}
+
+
+def _silo_extras(it: dict) -> dict:
+    """Genres, ratings, studios and networks straight from Silo's catalog."""
+    out = {}
+    for src, key in SILO_EXTRAS.items():
+        v = it.get(src)
+        if isinstance(v, list):
+            v = [x.get("name") if isinstance(x, dict) else x for x in v]
+            v = [str(x) for x in v if x]
+        if v not in (None, "", []):
+            out[key] = v
+    return out
+
+
 def layers_for(chosen: list[dict]) -> list[dict]:
     """Overlays higher in the list draw on top."""
     out = []
@@ -83,7 +101,8 @@ def _fingerprint(layers: list, fields: dict) -> str:
 def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
     """One Silo title: its fields from every source and the overlays it gets."""
     ids = _ids(it)
-    fields = {"silo.title": it.get("title"), "silo.year": it.get("year"), "silo.type": kind, **_silo_dates(it, clock)}
+    fields = {"silo.title": it.get("title"), "silo.year": it.get("year"), "silo.type": kind, **_silo_dates(it, clock),
+              **_silo_extras(it)}
     matched = []
     for src, idx in indexes.items():
         got = idx.get(ids, kind)
@@ -108,6 +127,7 @@ def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
     chosen = choose(cfg["overlays"], fields, kind)
     return {"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"), "ids": ids,
             "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
+            "library_ids": [str(x) for x in it.get("library_ids") or []],
             "overlays": [o["id"] for o in chosen]}
 
 
@@ -299,12 +319,40 @@ def run(dry: bool = False, force: bool = False, wait: float = 0) -> None:
                 finish(futures[fut], action, entry)
         if not dry:
             store.save_state(state)
+        _collections(cfg, silo, rows, dry)
         RUN["summary"] = counts
         if stop.is_set():
             counts["not tried"] = len(work) - sum(counts.values())
         _say("Finished: " + (", ".join(f"{v} {k}" for k, v in counts.items() if v) or "nothing to do"))
     except Exception as e:
         _say(f"Run stopped: {short_error(e)}")
+    finally:
+        RUN.update(running=False, finished=time.time())
+        _run_lock.release()
+
+
+def _collections(cfg: dict, silo, rows: list[dict], dry: bool) -> None:
+    try:
+        RUN["collections"] = collections.sync(cfg, silo, rows, dry, _say)
+    except Exception as e:
+        _say(f"Collections stopped: {short_error(e)}")
+
+
+def run_collections(dry: bool = False) -> None:
+    """Only the collections, for the Collections page's Sync now button."""
+    if not _run_lock.acquire(blocking=False):
+        return
+    try:
+        RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={}, progress=[0, 0])
+        cfg = store.load_config()
+        _say(("Collections dry run" if dry else "Collections sync") + " started")
+        rows, errors = plan(cfg)
+        RUN["sources"] = errors
+        for k, e in errors.items():
+            _say(f"{k} unavailable: {e}")
+        _collections(cfg, silo_client(cfg), rows, dry)
+    except Exception as e:
+        _say(f"Collections stopped: {short_error(e)}")
     finally:
         RUN.update(running=False, finished=time.time())
         _run_lock.release()
