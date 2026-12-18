@@ -56,7 +56,7 @@ class FakeSilo:
         return self.cols[cid]
 
     def delete_collection(self, cid):
-        if cid in self.in_use:
+        if cid in self.in_use or self.delete_collection_rows_first(cid):
             e = ApiError("in use")
             e.status = 409
             raise e
@@ -76,6 +76,32 @@ class FakeSilo:
         assert sorted(ids) == sorted(self.members[cid])
         self.members[cid] = list(ids)
         self.calls.append(("order", cid))
+
+    sections_store = None
+
+    def _secs(self):
+        if self.sections_store is None:
+            self.sections_store = {}
+        return self.sections_store
+
+    def sections(self, scope, lib=None):
+        return [x for x in self._secs().values() if x["scope"] == scope and (scope == "home" or x.get("library_id") == lib)]
+
+    def create_section(self, body):
+        self.n += 1
+        sid = f"r{self.n}"
+        self._secs()[sid] = {"id": sid, **body}
+        return self._secs()[sid]
+
+    def update_section(self, sid, body):
+        self._secs()[sid].update(body)
+        self.calls.append(("row", sid, tuple(sorted(body))))
+
+    def delete_section(self, sid):
+        self._secs().pop(sid, None)
+
+    def delete_collection_rows_first(self, cid):
+        return [x for x in self._secs().values() if x["config"]["library_collection_id"] == cid]
 
     def import_collection(self, kind, body):
         col = self.create_collection(body)
@@ -231,3 +257,44 @@ def test_collection_api():
     assert client.post("/api/collections", json={"id": cid}).status_code == 409
     assert client.delete(f"/api/collections/{cid}").json() == {"ok": True}
     assert client.get(f"/api/collections/{cid}").status_code == 404
+
+
+def test_rows_on_home_and_library_pages():
+    silo = FakeSilo()
+    col = most_watched(rows={"home": True, "library_pages": True, "hero": True, "size": 12})
+    run(silo, [col])
+    sid = next(iter(silo.cols))
+    rows = silo.sections_store
+    assert sorted((r["scope"], r.get("library_id")) for r in rows.values()) == [("home", None), ("library", "films"), ("library", "tv")]
+    assert all(r["config"] == {"library_collection_id": sid} and r["item_limit"] == 12 and r["featured"] and r["enabled"] for r in rows.values())
+    # second run: nothing to change
+    silo.calls.clear()
+    run(silo, [col])
+    assert not [c for c in silo.calls if c[0] == "row"] and len(rows) == 3
+    # a row deleted in Silo comes back; dropping library pages removes those rows
+    home = next(k for k, r in rows.items() if r["scope"] == "home")
+    del rows[home]
+    run(silo, [most_watched(rows={"home": True})])
+    assert [r["scope"] for r in rows.values()] == ["home"] and not next(iter(rows.values()))["featured"]
+    # deleting the collection takes its rows first, so Silo lets it go
+    run(silo, [])
+    assert rows == {} and silo.cols == {}
+
+
+def test_window_switches_rows_off_and_hides(monkeypatch):
+    from datetime import date
+    assert collections.active(collections.normalise({"window": {"mode": "dates", "ranges": [{"start": "01-12", "end": "31-12"}]}}), date(2026, 12, 18))
+    assert collections.active(collections.normalise({"window": {"mode": "dates", "ranges": [{"start": "20-12", "end": "05-01"}]}}), date(2027, 1, 2))
+    assert not collections.active(collections.normalise({"window": {"mode": "dates", "ranges": [{"start": "20-12", "end": "05-01"}]}}), date(2026, 12, 18))
+    assert collections.active(collections.normalise({"window": {"mode": "weekdays", "days": [4]}}), date(2026, 12, 18))  # a Friday
+    assert collections.normalise({"window": {"mode": "dates", "ranges": [{"start": "31-02", "end": "x"}]}})["window"]["ranges"] == []
+    silo = FakeSilo()
+    col = most_watched(rows={"home": True}, window={"mode": "weekdays", "days": [0]})
+    monkeypatch.setattr(collections, "active", lambda c, today: False)
+    run(silo, [col])
+    (sid, c), = silo.cols.items()
+    (row,) = silo.sections_store.values()
+    assert c["visibility"] == "hidden" and row["enabled"] is False
+    monkeypatch.setattr(collections, "active", lambda c, today: True)
+    run(silo, [col])
+    assert c["visibility"] == "visible" and row["enabled"] is True
