@@ -20,15 +20,34 @@ import logging
 import time
 from datetime import date, datetime, timezone
 
-from . import lists, missing as missing_titles, store
+from . import languages, lists, missing as missing_titles, store
 from .templating import check
 
 log = logging.getLogger("placarrd")
 SOURCE = "placarrd"
 STATE_FILE = "collections.json"
 IMPORTED = ("tmdb", "tmdb-list", "mdblist")  # lists Silo imports and refreshes itself
-SCHEDULES = {"hourly": "@hourly", "daily": "@daily", "weekly": "@weekly"}
-REFRESH = {"hourly": 3600, "daily": 86400, "weekly": 7 * 86400}  # how often Placarrd re-reads a list
+LEGACY_HOURS = {"hourly": 1, "daily": 24, "weekly": 168}  # the old named schedules
+MAX_HOURS = 720
+
+
+def every_hours(lst: dict) -> int:
+    """How many hours between reads of a list: list.hours, else the old named schedule, else a day."""
+    try:
+        n = int(float(lst.get("hours")))
+    except (TypeError, ValueError):
+        n = LEGACY_HOURS.get(lst.get("schedule"), 24)
+    return max(1, min(MAX_HOURS, n))
+
+
+def cron_for(hours: int) -> str:
+    """A five-field cron for Silo's own synced lists (Silo takes no @hourly-style names)."""
+    if hours < 24:
+        return f"0 */{hours} * * *" if hours > 1 else "0 * * * *"
+    days = round(hours / 24)
+    if days == 7:
+        return "0 3 * * 1"
+    return "0 3 * * *" if days <= 1 else f"0 3 */{min(days, 31)} * *"
 LIST_CACHE = "lists.json"
 TMDB_PRESETS = {
     "trending": "Trending", "popular": "Popular", "top_rated": "Top rated", "now_playing": "Now playing",
@@ -79,9 +98,11 @@ def normalise(col: dict) -> dict:
                  "media_type": lst.get("media_type") if lst.get("media_type") in ("all", "movie", "tv") else "all",
                  "time_window": "week" if lst.get("time_window") == "week" else "day",
                  "url": str(lst.get("url") or "").strip(),
-                 "schedule": lst.get("schedule") if lst.get("schedule") in SCHEDULES else "daily",
+                 "hours": every_hours(lst),
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
     c["missing"] = missing_titles.defaults(c.get("missing"))
+    c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
+    c["languages_mode"] = "not" if c.get("languages_mode") == "not" else "only"
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
         c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
     return c
@@ -184,6 +205,31 @@ def starters() -> list[dict]:
 
 
 # ---------------------------------------------------------------- picking titles
+def lang_ok(col: dict, lang) -> bool:
+    """Whether a title's original language passes the collection's filter. Unknown passes."""
+    return languages.allowed(col, lang)
+
+
+def fnv(text: str) -> int:
+    """FNV-1a, 32 bit: the same number in the browser's preview."""
+    h = 0x811C9DC5
+    for b in text.encode():
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def order(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
+    """Sort a collection's titles by its sort setting. Random is shuffled once a day, so it's
+    stable between runs. No field keeps the order given (title order, or the list's order)."""
+    f, d = col["sort"]["field"], col["sort"]["dir"]
+    if f == "random":
+        day = (today or date.today()).isoformat()
+        return sorted(rows, key=lambda r: fnv(f"{col.get('id', '')}:{day}:{r['content_id']}"))
+    if f:  # missing values last; ties keep their order
+        return sorted(rows, key=_sort_key(f, d))
+    return rows
+
+
 def _sort_key(field: str, direction: str):
     def key(row):
         v = (row.get("fields") or {}).get(field)
@@ -199,7 +245,7 @@ def _sort_key(field: str, direction: str):
     return key
 
 
-def pick(col: dict, rows: list[dict]) -> list[dict]:
+def pick(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
     """The titles a rules collection holds today, in order."""
     col = normalise(col)
     conds = [x for x in col["conditions"] if x.get("field")]
@@ -212,16 +258,17 @@ def pick(col: dict, rows: list[dict]) -> list[dict]:
             continue
         if libs and r.get("library_ids") and not libs.intersection(r["library_ids"]):
             continue
+        if not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
+            continue
         res = [check(x, r.get("fields") or {}) for x in conds]
         if all(res) if col["match"] == "all" else any(res):
             out.append(r)
     out.sort(key=lambda r: str(r.get("title") or "").lower())
-    if col["sort"]["field"]:  # missing values last; ties stay in title order
-        out.sort(key=_sort_key(col["sort"]["field"], col["sort"]["dir"]))
+    out = order(col, out, today)
     return out[:col["limit"]] if col["limit"] else out
 
 
-def pick_list(col: dict, rows: list[dict], entries: list[dict]) -> tuple[list[dict], list[dict]]:
+def pick_list(col: dict, rows: list[dict], entries: list[dict], today: date | None = None) -> tuple[list[dict], list[dict]]:
     """Titles on Silo from a list, in the list's order, and the list's titles that aren't on Silo."""
     libs = set(col["libraries"])
     pool = [r for r in rows if (col["applies"] == "both" or r.get("kind") == col["applies"])
@@ -231,15 +278,20 @@ def pick_list(col: dict, rows: list[dict], entries: list[dict]) -> tuple[list[di
     for e in entries:
         if col["applies"] != "both" and e.get("kind") and e["kind"] != col["applies"]:
             continue
+        if not lang_ok(col, e.get("language")):  # the list says which language it's in
+            continue
         r = match.find(e)
         if r is None:
             missing.append(e)
             continue
+        if not e.get("language") and not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
+            continue  # the list didn't say: Silo's (or Radarr's / Sonarr's) language
         if (r.get("fields") or {}).get("placeholder.active"):
             missing.append(e)  # only a placeholder is on Silo: it shows in the collection but still isn't there
         if r["content_id"] not in seen:
             seen.add(r["content_id"])
             members.append(r)
+    members = order(col, members, today)
     return (members[:col["limit"]] if col["limit"] else members), missing
 
 
@@ -257,7 +309,7 @@ def read_list(col: dict, sources: dict, force: bool = False) -> dict:
     sig = _list_sig(col)
     had = cache.get(col["id"]) if isinstance(cache.get(col["id"]), dict) else {}
     had = had if had.get("sig") == sig else {}
-    if had and not force and time.time() - had.get("read", 0) < REFRESH.get(col["list"]["schedule"], 86400):
+    if had and not force and time.time() - had.get("read", 0) < col["list"]["hours"] * 3600 - 60:
         return {"entries": had.get("entries") or [], "read": had.get("read"), "error": None}
     try:
         entries = lists.read(col["list"], sources, max(col["limit"] or 0, 100))
@@ -295,7 +347,7 @@ def person_title(col: dict, name: str) -> str:
 
 
 def _brief(e: dict) -> dict:
-    return {k: e.get(k) for k in ("kind", "title", "year", "tmdb_id", "tvdb_id", "imdb_id") if e.get(k)} | \
+    return {k: e.get(k) for k in ("kind", "title", "year", "tmdb_id", "tvdb_id", "imdb_id", "language") if e.get(k)} | \
         ({"user": e["user"]["name"]} if e.get("user") else {})
 
 
@@ -310,9 +362,13 @@ def save_state(st: dict) -> None:
         store._write(STATE_FILE, st)
 
 
-def _signature(col: dict) -> str:
-    """What Silo was asked to import: a change means delete and import again."""
-    blob = json.dumps({"l": col["list"], "lim": col["limit"], "libs": col["libraries"]}, sort_keys=True)
+def _signature(col: dict, legacy: bool = False) -> str:
+    """What Silo was asked to import: a change means delete and import again. How often it
+    syncs isn't part of it (that's patched in place). legacy: as signed before list.hours."""
+    lst = {k: v for k, v in col["list"].items() if k != "hours"}
+    if legacy:
+        lst["schedule"] = {v: k for k, v in LEGACY_HOURS.items()}.get(col["list"]["hours"], "daily")
+    blob = json.dumps({"l": lst, "lim": col["limit"], "libs": col["libraries"]}, sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
 
@@ -503,7 +559,7 @@ class Sync:
             entry.pop("rows", None)
 
     def _sync_rules(self, col: dict, found: dict | None) -> None:
-        self._sync_manual(col, found, pick(col, self.rows))
+        self._sync_manual(col, found, pick(col, self.rows, self.today))
 
     def _read(self, col: dict) -> list[dict]:
         got = read_list(col, self.cfg.get("sources") or {})
@@ -513,7 +569,7 @@ class Sync:
 
     def _sync_read(self, col: dict, found: dict | None) -> None:
         """A list Placarrd reads: the titles already on Silo, kept in the list's order."""
-        members, missing = pick_list(col, self.rows, self._read(col))
+        members, missing = pick_list(col, self.rows, self._read(col), self.today)
         if not self.dry:
             (self.state.get(col["id"]) or {}).pop("people", None)
         self._sync_manual(col, found, members, missing=missing)
@@ -524,7 +580,7 @@ class Sync:
         total = 0
         missing_all = []
         for pid, g in groups.items():
-            members, missing = pick_list(col, self.rows, g["entries"])
+            members, missing = pick_list(col, self.rows, g["entries"], self.today)
             found = existing.get(pid) or []
             for extra in found[1:]:
                 self._remove(extra, f"{col['id']}:{pid}", drop_rows=False)
@@ -617,7 +673,7 @@ class Sync:
         lst = col["list"]
         if lst["provider"] != "tmdb" and not lst["url"]:
             raise ValueError("paste a list link first")
-        if found and prev.get("sig") and prev["sig"] != sig:
+        if found and prev.get("sig") and prev["sig"] not in (sig, _signature(col, legacy=True)):
             # the list itself changed: Silo can't re-point an import, so start it again
             self._remove(found, col["id"])
             found = None
@@ -628,7 +684,7 @@ class Sync:
             libs = self.library_ids_for(col, [], None)
             body = {"title": col["name"], "description": col["description"], "library_ids": libs,
                     "management_source": SOURCE, "management_key": col["id"],
-                    "sync_schedule": SCHEDULES.get(lst["schedule"], "@daily")}
+                    "sync_schedule": cron_for(lst["hours"])}
             if col["limit"]:
                 body["limit"] = col["limit"]
             if lst["provider"] == "tmdb":
@@ -651,6 +707,8 @@ class Sync:
             patch["visibility"] = vis
         if (found.get("description") or "") != col["description"]:
             patch["description"] = col["description"]
+        if found.get("sync_schedule") and found["sync_schedule"] != cron_for(lst["hours"]):
+            patch["sync_schedule"] = cron_for(lst["hours"])
         if patch:
             self.silo.update_collection(str(found["id"]), patch)
             self.counts["updated"] += 1

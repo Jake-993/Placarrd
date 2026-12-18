@@ -36,6 +36,8 @@ FIELDS = {
         ("silo.rating_rt_audience", "Rotten Tomatoes audience score", "number", "both", 85),
         ("silo.studios", "Studios", "list", "movie", ["A24"]),
         ("silo.networks", "Networks", "list", "series", ["Channel 4"]),
+        ("silo.language", "Original language (code: en, fr, ja)", "text", "both", "en"),
+        ("silo.status", "Show status (continuing, ended)", "text", "series", "continuing"),
         # read from the files (app/quality.py): a movie's best version, or what most of a show's episodes have
         ("silo.resolution", "Resolution (2160, 1080, 720…)", "number", "both", 2160),
         ("silo.quality", "Quality (4K, 1080p, 720p, SD)", "text", "both", "4K"),
@@ -63,6 +65,7 @@ FIELDS = {
         ("sonarr.episode_ago", "Days since the latest episode aired", "days_ago", "series", 1),
         ("sonarr.last_episode", "Latest episode (S02E06)", "text", "series", "S02E06"),
         ("sonarr.status", "Status (continuing, ended, upcoming)", "text", "series", "continuing"),
+        ("sonarr.language", "Original language", "text", "series", "English"),
         ("sonarr.network", "Network", "text", "series", "Channel 4"),
         ("sonarr.genres", "Genres", "list", "series", ["Drama"]),
         ("sonarr.tags", "Tags", "list", "series", ["favourite"]),
@@ -75,6 +78,7 @@ FIELDS = {
         ("radarr.tags", "Tags", "list", "movie", ["4k"]),
         ("radarr.monitored", "Monitored", "bool", "movie", True),
         ("radarr.downloaded", "Has a file", "bool", "movie", True),
+        ("radarr.language", "Original language", "text", "movie", "English"),
         ("radarr.added_ago", "Days since added", "days_ago", "movie", 3),
         ("radarr.digital_in", "Days until digital release", "days_in", "movie", 12),
         ("radarr.digital_ago", "Days since digital release", "days_ago", "movie", 9),
@@ -274,6 +278,7 @@ def fetch_sonarr(c: dict, clock: Clock, tags_only=False, series_id: int | None =
     idx = Index()
     for sr in series:
         f = {"sonarr.status": sr.get("status"), "sonarr.network": sr.get("network"),
+             "sonarr.language": (sr.get("originalLanguage") or {}).get("name"),
              "sonarr.genres": sr.get("genres") or [], "sonarr.tags": [tags.get(t, str(t)) for t in sr.get("tags", [])],
              "sonarr.monitored": bool(sr.get("monitored")),
              "sonarr.seasons": len([x for x in sr.get("seasons", []) if x.get("seasonNumber", 0) > 0])}
@@ -317,7 +322,8 @@ def fetch_radarr(c: dict, clock: Clock, movie_id: int | None = None) -> Index:
         f = {"radarr.tags": [tags.get(t, str(t)) for t in m.get("tags", [])],
              "radarr.monitored": bool(m.get("monitored")), "radarr.downloaded": bool(m.get("hasFile")),
              "radarr.studio": m.get("studio"), "radarr.genres": m.get("genres") or [],
-             "radarr.certification": m.get("certification"), "radarr.runtime": m.get("runtime")}
+             "radarr.certification": m.get("certification"), "radarr.runtime": m.get("runtime"),
+             "radarr.language": (m.get("originalLanguage") or {}).get("name")}
         for key, src in (("added", "added"), ("digital", "digitalRelease"), ("physical", "physicalRelease"), ("cinema", "inCinemas")):
             t = _ts(m.get(src))
             if not t:
