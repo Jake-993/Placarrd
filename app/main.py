@@ -58,6 +58,17 @@ async def basic_auth(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def fresh_ui(request: Request, call_next):
+    """Browsers otherwise keep an old app.js after an update and miss fixes.
+    no-cache still lets them reuse it when the ETag hasn't changed."""
+    resp = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".js", ".css", ".html")):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 # ---------------------------------------------------------------- config
 @app.get("/api/config")
 def get_config():

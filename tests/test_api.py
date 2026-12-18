@@ -147,3 +147,8 @@ def test_stale_editor_copy_keeps_schedule_armed(client, monkeypatch):
     client.post("/api/run", json={"dry": False})
     client.put("/api/config", json=stale)
     assert client.get("/api/config").json()["schedule"]["armed"] is True
+
+
+def test_ui_files_are_revalidated(client):
+    for path in ("/", "/app.js", "/app.css"):
+        assert client.get(path).headers.get("cache-control") == "no-cache", path
