@@ -1,6 +1,6 @@
 # Placarrd
 
-Rule-based poster overlays for [Silo](https://siloserver.org). Placarrd pulls data from your other services, works out which overlays each film and show should have today, draws them onto the poster and uploads the result to Silo on a schedule. When an overlay stops applying, the original poster goes back.
+Rule-based poster overlays for [Silo](https://siloserver.org). Placarrd pulls data from your other services, works out which overlays each movie and show should have today, draws them onto the poster and uploads the result to Silo on a schedule. When an overlay stops applying, the original poster goes back.
 
 Some example overlays, all built from the same rule builder and all editable: **Season 3 in 5 days**, **Leaving in 6 days**, **#2 on the server**, **4 people watched this**, **Trending this week**, **New on Silo**, **Finale tomorrow**, **4K**.
 
@@ -24,8 +24,8 @@ All of them are optional. Titles are matched across services by TMDB, TVDB and I
 
 An overlay is made of three parts.
 
-- **Rules.** Pick any value from any source, then a comparison (*is at most*, *is between*, *contains*, *is one of*, *has a value*…). Choose whether **all** or **any** of the conditions must match, and whether it's for films, shows or both.
-- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a film can show *Just added* in the corner, *#2 on the server* at the top and *4K* together.
+- **Rules.** Pick any value from any source, then a comparison (*is at most*, *is between*, *contains*, *is one of*, *has a value*…). Choose whether **all** or **any** of the conditions must match, and whether it's for movies, shows or both.
+- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a movie can show *Just added* in the corner, *#2 on the server* at the top and *4K* together.
 - **Design.** Built from layers: text, rectangles, pills, circles, corner ribbons, bands, fades (top-to-bottom or sideways) and **your own images**, such as network logos or HDR and Dolby badges, uploaded as PNG. Everything can be dragged, resized and rotated. You can set colour, opacity, outline, font, weight, letter spacing, alignment and shrink-to-fit.
 
 Text can show any value, with optional formatting:
