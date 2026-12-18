@@ -8,6 +8,8 @@ services:
       TZ: Europe/London
       # PLACARRD_USERNAME: admin      # set both to require a login
       # PLACARRD_PASSWORD: change-me
+      # PLACARRD_API_KEY: your-own-key   # optional: fixes the API key instead of the one made on first start
+      # PLACARRD_API_CORS: http://homepage.lan:3000   # optional: let these web pages call the API from a browser
       # Optional: these pre-fill Settings on first start.
       SILO_URL: http://silo:8090
       SILO_API_KEY: ""
