@@ -74,3 +74,53 @@ class Silo:
                         files={"image": ("poster.jpg", jpeg, "image/jpeg")}, timeout=60)
         if not r.ok:
             raise ApiError(f"Silo upload {content_id}: HTTP {r.status_code} {r.text[:200]}")
+
+    # ---- watch state (used to keep coming-soon placeholders unwatched) ----
+    def own_profiles(self) -> set[str]:
+        """Profile ids on the account the API key belongs to."""
+        r = self.s.get(self._abs("/api/v2/profiles"), timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo profiles: HTTP {r.status_code}")
+        return {str(p.get("id")) for p in r.json().get("items") or [] if p.get("id") is not None}
+
+    def plays(self, content_id: str, series: bool = False, ended_after: str | None = None) -> list[dict]:
+        """Finished playback attempts of a title (any account, any profile)."""
+        out, cursor = [], None
+        for _ in range(20):
+            params = {"series_id" if series else "media_item_id": content_id, "completed": "all", "limit": 200}
+            if ended_after:
+                params["ended_after"] = ended_after
+            if cursor:
+                params["cursor"] = cursor
+            r = self.s.get(self._abs("/api/v2/admin/playback-history"), params=params, timeout=TIMEOUT)
+            if not r.ok:
+                raise ApiError(f"Silo playback history: HTTP {r.status_code} {r.text[:200]}")
+            data = r.json()
+            out.extend(data.get("items") or [])
+            page = data.get("page") or {}
+            cursor = page.get("next_cursor")
+            if not page.get("has_more") or not cursor:
+                break
+        return out
+
+    def unwatch(self, content_id: str, profile_id: str, token: str | None = None) -> None:
+        """Clear watched state and resume position for one profile (a series clears every episode)."""
+        headers = {"X-Profile-Id": str(profile_id)}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        r = self.s.delete(self._abs(f"/api/v2/watched/{content_id}"), headers=headers, timeout=TIMEOUT)
+        if not r.ok and r.status_code != 404:
+            raise ApiError(f"Silo unwatch: HTTP {r.status_code} {r.text[:200]}")
+
+    def impersonate(self, user_id: str) -> str:
+        """A short session acting as another account, for its profiles' watch state."""
+        r = self.s.post(self._abs(f"/api/v2/admin/users/{user_id}/impersonate"), timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo impersonate: HTTP {r.status_code} {r.text[:200]}")
+        return r.json()["access_token"]
+
+    def end_impersonation(self, token: str) -> None:
+        try:
+            self.s.post(self._abs("/api/v2/auth/impersonation/end"), headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
+        except Exception:
+            pass

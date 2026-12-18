@@ -69,6 +69,8 @@ To set it up:
 
 Optional: **Use the real trailer** swaps the stock clip for the title's trailer from YouTube (Radarr's trailer for movies, TMDB's for shows, which needs TMDB set up). It tries three a run and falls back to the stock clip if YouTube refuses.
 
+If someone plays a placeholder, the next run clears its watched mark and resume point for that profile (on any account, using Silo's admin impersonation for other accounts), so it never shows as watched or sits in Continue Watching. Lower **Also check every** in Settings if you want that to happen sooner.
+
 Placeholders don't count as *New on Silo*. Turning the feature off removes them all on the next run, and **Remove all placeholders** in Settings removes them straight away.
 
 ## Runs and safety
