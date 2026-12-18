@@ -915,7 +915,65 @@ async function loadSources() {
   } catch {
     sel.append(h("option", { value: "", disabled: true }, "Connect Silo in Settings to use your own posters"));
   }
+  if (S.source.startsWith("sample:") && S.library && S.library.length && !S.pickedSource) {
+    const ov = cur();
+    const best = S.library.find((r) => r.overlays.includes(ov.id)) || S.library.find((r) => r.overlays.length) || S.library[0];
+    S.source = best.content_id;
+  }
   sel.value = S.source;
+  PK.items = pickerItems();
+  pickerLabel();
+}
+/* searchable poster picker (the hidden #source select stays the source of truth) */
+const PK = { items: [], hi: 0, shown: [] };
+function pickerItems() {
+  const samples = [{ id: "sample:series", title: "Descent", sub: "Sample show", group: "Samples" }, { id: "sample:movie", title: "Saltwater", sub: "Sample film", group: "Samples" }];
+  const lib = (S.library || []).slice().sort((a, b) => (b.overlays.length - a.overlays.length) || (a.title || "").localeCompare(b.title || ""))
+    .map((r) => ({ id: r.content_id, title: r.title || "?", group: "Your library",
+      sub: [r.year, r.kind === "movie" ? "Film" : "Show"].filter(Boolean).join(" · "), ovs: r.overlays.map(ovName).join(", ") }));
+  return [...lib, ...samples];
+}
+function drawPickerList() {
+  const q = $("#pickerQ").value.trim().toLowerCase();
+  const all = PK.items.filter((it) => !q || it.title.toLowerCase().includes(q) || (it.ovs || "").toLowerCase().includes(q));
+  PK.shown = all.slice(0, 80);
+  PK.hi = clamp(PK.hi, 0, Math.max(0, PK.shown.length - 1));
+  const list = $("#pickerList");
+  let group = "";
+  list.replaceChildren(...PK.shown.flatMap((it, i) => {
+    const head = it.group !== group ? h("div", { class: "picker-group" }, (group = it.group)) : null;
+    const row = h("button", { type: "button", class: "picker-item" + (i === PK.hi ? " hi" : "") + (it.id === S.source ? " cur" : ""),
+      onmousedown: (e) => { e.preventDefault(); pickSource(it.id); } },
+      h("span", { class: "t" }, it.title), h("span", { class: "s" }, it.sub), it.ovs ? h("span", { class: "o" }, it.ovs) : null);
+    return [head, row].filter(Boolean);
+  }), ...(all.length > PK.shown.length ? [h("div", { class: "picker-more" }, `${all.length - PK.shown.length} more. Keep typing to narrow it down.`)] : []),
+  ...(!all.length ? [h("div", { class: "picker-more" }, "No titles match.")] : []));
+  $(".picker-item.hi", list)?.scrollIntoView({ block: "nearest" });
+}
+function openPicker(open) {
+  $("#picker").classList.toggle("open", open);
+  if (open) { $("#pickerQ").value = ""; PK.hi = Math.max(0, PK.items.findIndex((it) => it.id === S.source)); drawPickerList(); $("#pickerQ").focus(); }
+}
+function pickSource(id) {
+  openPicker(false);
+  S.pickedSource = true;
+  $("#source").value = id;
+  setSource(id);
+}
+function pickerLabel() {
+  const it = PK.items.find((x) => x.id === S.source);
+  $("#pickerBtn").replaceChildren(h("span", { class: "t" }, it ? it.title : "Choose a poster"), it ? h("span", { class: "s" }, it.sub) : null);
+}
+function initPicker() {
+  $("#pickerBtn").onclick = (e) => { e.stopPropagation(); openPicker(!$("#picker").classList.contains("open")); };
+  $("#pickerPop").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => openPicker(false));
+  $("#pickerQ").oninput = () => { PK.hi = 0; drawPickerList(); };
+  $("#pickerQ").onkeydown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); PK.hi += e.key === "ArrowDown" ? 1 : -1; drawPickerList(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (PK.shown[PK.hi]) pickSource(PK.shown[PK.hi].id); }
+    else if (e.key === "Escape") openPicker(false);
+  };
 }
 const ovName = (id) => (S.cfg.overlays.find((o) => o.id === id) || {}).name || "?";
 function setSource(src) {
@@ -923,6 +981,7 @@ function setSource(src) {
   const row = srcRow();
   if (row && row.overlays.length && !row.overlays.includes(S.ovId)) S.ovId = row.overlays[0];
   $("#posterImg").src = `/api/poster/${encodeURIComponent(src)}`;
+  if (PK.items.length) pickerLabel();
   drawAll();
 }
 
@@ -1101,28 +1160,256 @@ async function checkConn() {
 /* ------------------------------------------------------------ setup wizard */
 const W = { step: 0, picked: null, results: {}, el: null };
 const SILO_HELP = "An admin API key from Silo's settings. Placarrd reads your catalog and uploads posters with it.";
-function wizSteps() { return ["welcome", "silo", "pick", ...W.picked, "schedule", "done"]; }
+const PATHS = { templates: ["templates"], scratch: ["s-trigger", "s-when", "s-style", "s-text"], keep: [] };
+function wizSteps() { return ["welcome", "silo", "pick", ...W.picked, "schedule", "start", ...PATHS[W.path || "templates"], "done"]; }
+/* ---- guided first overlay: helpers ---- */
+const srcOn = (src) => src === "silo" || !!S.cfg.sources[src]?.enabled;
+function needs(ov) {
+  // the services an overlay's rules read from; "any" rules only need one of them
+  const srcs = [...new Set((ov.conditions || []).map((c) => fieldMeta(c.field)?.source).filter((s) => s && s !== "silo"))];
+  const ok = ov.match === "any" ? !srcs.length || srcs.some(srcOn) : srcs.every(srcOn);
+  const name = (k) => S.meta.sources.find((s) => s.key === k)?.name || k;
+  return { ok, missing: srcs.filter((s) => !srcOn(s)).map(name), any: ov.match === "any" && srcs.length > 1 };
+}
+/* a real title from their Silo to preview an overlay on: one it matches if there is one, otherwise any of the right kind */
+function previewRow(ov) {
+  const rows = (W.lib || []).filter((r) => ov.applies === "both" || r.kind === ov.applies);
+  if (!rows.length) return null;
+  const hit = rows.filter((r) => (ov.conditions || []).some((c) => c.field) && matches(ov, r.fields, r.kind));
+  const pool = hit.length ? hit : rows;
+  const n = [...String(ov.id || ov.name || "")].reduce((a, ch) => a + ch.charCodeAt(0), 0);
+  return { row: pool[n % pool.length], real: !!hit.length };
+}
+function sampleVars(ov, row) {
+  const kind = row ? row.kind : ov.applies === "movie" ? "movie" : "series";
+  const v = row ? { ...row.fields } : { "silo.title": kind === "movie" ? "Saltwater" : "Descent", "silo.type": kind };
+  if (row && matches(ov, row.fields, row.kind)) return v;
+  for (const k of usedFields({ layers: [], conditions: [], ...ov })) if (v[k] == null) v[k] = S.meta.samples[k];
+  for (const c of ov.conditions || []) if (c.field) v[c.field] = satisfying(c, v[c.field]);
+  return Object.assign(v, ov.sample || {});
+}
+function miniPoster(ov, cls = "") {
+  const kind = ov.applies === "movie" ? "movie" : "series";
+  const pick = previewRow(ov);
+  const v = sampleVars(ov, pick && pick.row);
+  const parts = (ov.layers || []).map((l) => layerSVG(l, v, false)).filter(Boolean);
+  const src = pick ? `/api/poster/${encodeURIComponent(pick.row.content_id)}?w=${cls === "big" ? 600 : 320}` : `/api/poster/sample:${kind}?w=320`;
+  const box = h("div", { class: "wiz-poster " + cls, title: pick ? pick.row.title + (pick.real ? "" : " (with sample values)") : "Sample poster" }, h("img", { src, alt: "" }));
+  box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 1000 1500" preserveAspectRatio="none"><defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}</svg>`);
+  return box;
+}
+const inkFor = (hex) => {
+  const m = String(hex).replace("#", "").match(/^(..)(..)(..)/);
+  if (!m) return "#F2EDE4";
+  const [r, g, b] = m.slice(1).map((x) => parseInt(x, 16) / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45 ? "#111111" : "#F2EDE4";
+};
+const STYLES = [
+  ["band", "Bottom band", "A strip across the bottom", "Bottom"],
+  ["pill", "Top pill", "A rounded label near the top", "Top"],
+  ["ribbon", "Corner ribbon", "A diagonal sash in the corner", "Corner"],
+  ["tag", "Small tag", "A small badge in the top left", "Tag"],
+];
+function styleLayers(style, text, color) {
+  const ink = inkFor(color);
+  if (style === "tag") {
+    const base = { rotation: 0, opacity: 1, visible: true };
+    return [{ ...base, id: uid(), type: "rect", name: "Tag", x: 40, y: 40, w: 230, h: 66, fill: color, radius: 8, stroke: "#000000", stroke_width: 0 },
+      { ...base, id: uid(), type: "text", name: "Tag label", text, font: "inter", font_weight: 900, font_size: 30, letter_spacing: 100, color: ink,
+        align: "center", uppercase: true, fit: true, padding: 18, x: 40, y: 40, w: 230, h: 66 }];
+  }
+  const ls = preset(style === "pill" ? "pill" : style);
+  if (style === "pill") ls.forEach((l) => { l.y = 70; });
+  ls[0].fill = color;
+  if (style === "band") ls[0].opacity = 1;
+  const t = ls[ls.length - 1];
+  t.text = text; t.color = ink;
+  return ls;
+}
+function defaultRule(field) {
+  const t = S.meta.types[field];
+  if (t === "days_in" || t === "days_ago") return { op: "lte", value: "7" };
+  if (t === "bool") return { op: "true", value: "" };
+  if (t === "list") return { op: "contains", value: "" };
+  if (t === "text") return { op: "exists", value: "" };
+  if (/rank/.test(field)) return { op: "lte", value: "10" };
+  return { op: "gte", value: "3" };
+}
+function suggestText(field) {
+  const t = S.meta.types[field], m = fieldMeta(field);
+  const fixed = { "maintainerr.delete_in": "Leaving {maintainerr.delete_in|when}", "sonarr.episode_ago": "New episode",
+    "sonarr.premiere_in": "Season {sonarr.premiere_season} {sonarr.premiere_in|when}", "sonarr.finale_in": "Finale {sonarr.finale_in|when}",
+    "tracearr.rank": "#{tracearr.rank} on the server", "tautulli.rank": "#{tautulli.rank} on the server", "tmdb.trending_rank": "#{tmdb.trending_rank} trending",
+    "tracearr.viewers": "{tracearr.viewers} {tracearr.viewers|plural:person:people} watched", "silo.added_ago": "New", "radarr.added_ago": "Just added",
+    "radarr.digital_in": "Out {radarr.digital_in|when}", "silo.released_ago": "Just released" };
+  if (fixed[field]) return fixed[field];
+  if (t === "days_in") return `{${field}|when}`;
+  if (t === "number") return `{${field}}`;
+  return (m?.label || "New").split(" ").slice(0, 2).join(" ");
+}
+function wizInserts(field) {
+  const t = S.meta.types[field];
+  const fm = t === "days_in" ? ["when", "date", "weekday", ""] : t === "days_ago" ? ["when", ""] : t === "number" ? ["", "ordinal"] : [""];
+  return fm.map((f) => `{${field}${f ? "|" + f : ""}}`);
+}
+
+/* ---- the steps ---- */
+function wizStart(body, nextRef) {
+  const opts = [
+    ["templates", "Start with templates", "Pick from ready-made overlays that use the services you've connected. You can change any of them later."],
+    ["scratch", "Design from scratch", "Make your first overlay step by step: what triggers it, how it looks, and what it says."],
+  ];
+  if (W.rerun) opts.push(["keep", "Keep my current overlays", "Leave your existing overlays exactly as they are."]);
+  W.path ||= W.rerun ? "keep" : "templates";
+  const cards = h("div", { class: "wiz-choice" }, opts.map(([k, t, d]) => {
+    const b = h("button", { class: "wiz-card" + (W.path === k ? " on" : ""), onclick: () => { W.path = k; drawWizard(); } }, h("b", {}, t), h("span", {}, d));
+    return b;
+  }));
+  body.push(W.resume && W.step === wizSteps().indexOf("start") ? h("div", { class: "wiz-kicker" }, "Your services are connected") : null,
+    h("h1", {}, "Your first overlay"),
+    h("p", {}, "An overlay is a label that appears on a poster when its rule matches, like “Leaving in 3 days” or “New episode”."), cards);
+}
+function wizTemplates(body) {
+  const all = W.presets;
+  W.chosen ||= new Set(all.filter((o) => o.enabled && needs(o).ok).map((o) => o.id));
+  const grid = h("div", { class: "wiz-tpl" }, all.map((o) => {
+    const n = needs(o);
+    const on = W.chosen.has(o.id);
+    const card = h("button", { class: "wiz-tcard" + (on ? " on" : "") + (n.ok ? "" : " off"), disabled: !n.ok,
+      title: n.ok ? "" : `Needs ${n.missing.join(n.any ? " or " : " and ")}`,
+      onclick: () => { W.chosen.has(o.id) ? W.chosen.delete(o.id) : W.chosen.add(o.id); card.classList.toggle("on", W.chosen.has(o.id)); count(); } },
+      miniPoster(o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Films", series: "Shows", both: "Films & shows" }[o.applies]} · ${o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
+    return card;
+  }));
+  const note = h("p", { class: "wiz-dim" });
+  const count = () => { note.textContent = `${W.chosen.size} picked. Overlays in the same position replace each other, and the higher one in the list wins.`; };
+  count();
+  body.push(h("h1", {}, "Pick your templates"),
+    h("p", {}, W.lib.length ? "Each one is shown on a title from your library that it would appear on, where there is one. Greyed-out ones need a service you haven't connected."
+      : "These are shown on sample posters. Greyed-out ones need a service you haven't connected."), grid, note);
+}
+function wizTrigger(body) {
+  const d = W.draft;
+  const groups = {};
+  for (const f of S.meta.fields) if (srcOn(f.source) && !["silo.title", "silo.type", "silo.year"].includes(f.key)) (groups[f.source_name] ||= []).push(f);
+  const list = h("div", { class: "wiz-fields" }, Object.entries(groups).map(([name, fs]) => [h("div", { class: "wiz-group" }, name),
+    fs.map((f) => h("button", { class: "wiz-opt" + (d.conditions[0].field === f.key ? " on" : ""), onclick: () => {
+      const c = d.conditions[0];
+      if (c.field !== f.key) { Object.assign(c, { field: f.key, value2: "" }, defaultRule(f.key)); d.text = suggestText(f.key); }
+      d.applies = f.kind === "movie" ? "movie" : f.kind === "series" ? "series" : d.applies;
+      drawWizard();
+    } }, f.label))]));
+  body.push(h("h1", {}, "What should it react to?"),
+    h("p", {}, "Pick the piece of information that decides when your overlay shows. Only services you've connected are listed."), list);
+}
+function wizWhen(body) {
+  const d = W.draft, c = d.conditions[0], m = fieldMeta(c.field);
+  const osel = h("select", {}, opsFor(m.type).map(([k, t]) => h("option", { value: k, selected: k === c.op }, t)));
+  osel.onchange = () => { c.op = osel.value; drawWizard(); };
+  const numeric = m.type === "number" || m.type.startsWith("days");
+  const val = (key, ph) => { const x = h("input", { type: numeric ? "number" : "text", value: c[key] ?? "", placeholder: ph });
+    x.oninput = () => { c[key] = x.value; refresh(); }; return x; };
+  const needsVal = !["exists", "missing", "true", "false"].includes(c.op);
+  const unit = m.type.startsWith("days") ? "days" : m.type === "list" || c.op === "one_of" ? "comma separated" : "";
+  const explain = h("p", { class: "wiz-dim" });
+  const refresh = () => {
+    const n = c.value;
+    explain.textContent = m.type === "days_in" && c.op === "lte" ? `It appears ${n || "?"} days before and stays until the day itself.`
+      : m.type === "days_ago" && c.op === "lte" ? `It appears on the day and stays for ${n || "?"} days.`
+      : /rank/.test(c.field) && c.op === "lte" ? `Titles ranked 1 to ${n || "?"} get it.` : "";
+  };
+  refresh();
+  const kinds = h("div", { class: "seg" }, [["series", "Shows"], ["movie", "Films"], ["both", "Both"]].filter(([k]) => m.kind === "both" || k === m.kind)
+    .map(([k, t]) => h("button", { class: d.applies === k ? "on" : "", onclick: () => { d.applies = k; drawWizard(); } }, t)));
+  body.push(h("h1", {}, "When should it show?"),
+    h("div", { class: "wiz-sentence" }, h("span", {}, "Show it when "), h("b", {}, m.label), osel,
+      needsVal ? val("value", unit || "value") : null, needsVal && c.op === "between" ? [h("span", {}, "and"), val("value2", unit)] : null,
+      needsVal && unit === "days" ? h("span", {}, "days") : null),
+    explain,
+    h("div", { class: "wiz-row" }, h("span", { class: "wiz-lab" }, "Put it on"), kinds));
+}
+function wizStyle(body) {
+  const d = W.draft;
+  const cards = h("div", { class: "wiz-tpl four" }, STYLES.map(([k, t, desc, slot]) => {
+    const look = { ...d, layers: styleLayers(k, d.text, d.color) };
+    return h("button", { class: "wiz-tcard" + (d.style === k ? " on" : ""), onclick: () => { d.style = k; d.slot = slot; drawWizard(); } },
+      miniPoster(look), h("b", {}, t), h("span", {}, desc));
+  }));
+  body.push(h("h1", {}, "How should it look?"), h("p", {}, "Pick a starting shape. You can move, resize and restyle it later in the Designer."), cards);
+}
+function wizText(body) {
+  const d = W.draft, c = d.conditions[0];
+  const prev = h("div", { class: "wiz-live" });
+  const redraw = () => { prev.replaceChildren(miniPoster({ ...d, layers: styleLayers(d.style, d.text, d.color) }, "big")); };
+  const ti = h("input", { type: "text", value: d.text, spellcheck: "false" });
+  ti.oninput = () => { d.text = ti.value; redraw(); };
+  const chips = h("div", { class: "wiz-chips" }, h("span", { class: "wiz-lab" }, "Insert the value:"),
+    wizInserts(c.field).map((tok) => h("button", { class: "wiz-chip", title: tok, onclick: () => {
+      const at = ti.selectionStart ?? ti.value.length;
+      ti.value = ti.value.slice(0, at) + tok + ti.value.slice(ti.selectionEnd ?? at);
+      d.text = ti.value; redraw(); ti.focus();
+    } }, fill(tok, sampleVars(d, previewRow(d)?.row)) || "(empty)")));
+  const sw = h("div", { class: "wiz-swatches" }, [...new Set([...S.cfg.palette, "#2E6BD9", "#3FA34D"])].map((col) =>
+    h("button", { class: "wiz-sw" + (d.color === col ? " on" : ""), style: `background:${col}`, title: col, onclick: () => { d.color = col; drawWizard(); } })));
+  const name = h("input", { type: "text", value: d.name, placeholder: "e.g. Leaving soon" });
+  name.oninput = () => { d.name = name.value; };
+  redraw();
+  body.push(h("h1", {}, "What should it say?"),
+    h("div", { class: "wiz-split" },
+      h("div", {}, h("label", { class: "wiz-field" }, h("span", {}, "Text"), ti), chips,
+        h("p", { class: "wiz-dim" }, "Values in {curly brackets} are filled in for each title. " + (previewRow(d)?.real ? `The preview shows ${previewRow(d).row.title}, which would get this overlay.` : "The preview uses sample values.")),
+        h("div", { class: "wiz-field" }, h("span", {}, "Colour"), sw),
+        h("label", { class: "wiz-field" }, h("span", {}, "Name (only you see this)"), name)),
+      prev));
+}
+async function wizFinishOverlays() {
+  if (W.path === "templates") {
+    const picked = W.presets.filter((o) => W.chosen.has(o.id));
+    if (!picked.length) { toast("Pick at least one template, or go back and design from scratch", true); return false; }
+    S.cfg.overlays = picked.map((o) => ({ ...JSON.parse(JSON.stringify(o)), enabled: true }));
+  } else if (W.path === "scratch") {
+    const d = W.draft;
+    if (!d.text.trim()) { toast("Add some text first", true); return false; }
+    S.cfg.overlays = [{ id: uid(), name: d.name.trim() || d.text.replace(/\{[^}]*\}/g, "").trim() || "My overlay", enabled: true, slot: d.slot,
+      applies: d.applies, match: "all", conditions: d.conditions, layers: styleLayers(d.style, d.text, d.color), sample: {} }];
+  }
+  S.cfg.overlays_chosen = true;
+  try { await quietSave(); } catch (e) { toast("Save failed: " + e.message, true); return false; }
+  W.made = W.path === "keep" ? null : S.cfg.overlays;
+  return true;
+}
+async function wizLoadLib() {
+  // their own posters for the previews; samples if Silo isn't reachable
+  W.lib = await api("/api/library?refresh=true").then((r) => r.rows || []).catch(() => []);
+}
 async function quietSave() {
   S.cfg = await api("/api/config", { method: "PUT", body: S.cfg });
   S.dirty = false; $("#dirty").classList.remove("on");
 }
-function openWizard() {
-  W.step = 0; W.results = {};
+async function openWizard(from) {
+  W.step = 0; W.resume = from === "start"; W.results = {}; W.rerun = !!S.cfg.setup_done; W.path = null; W.chosen = null; W.made = null;
+  W.presets = await api("/api/presets");
+  W.draft = { name: "", applies: "both", slot: "Bottom", style: "band", text: "", color: S.cfg.palette[0], conditions: [{ field: "", op: "lte", value: "" }] };
   W.picked = S.meta.sources.filter((s) => S.cfg.sources[s.key]?.enabled).map((s) => s.key);
   if (S.cfg.timezone === "UTC") {
     try { S.cfg.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch {}
   }
+  W.lib = [];
+  if (from) { W.step = Math.max(0, wizSteps().indexOf(from)); await wizLoadLib(); }
   W.el = h("div", { class: "wiz-back" });
   document.body.append(W.el);
   drawWizard();
 }
 async function closeWizard(finished) {
-  S.cfg.setup_done = true;
+  S.cfg.setup_done = true; S.cfg.overlays_chosen = true;
   try { await quietSave(); } catch (e) { toast("Save failed: " + e.message, true); return; }
   W.el.remove(); W.el = null;
   show("designer");
+  if (W.made && W.made.length) { S.ovId = W.made[0].id; S.sel = null; S.side = "rules"; }
+  else if (!S.cfg.overlays.some((o) => o.id === S.ovId)) S.ovId = S.cfg.overlays[0].id;
+  drawNewMenu();
   await loadSources(); setSource(S.source); checkConn(); drawAll();
-  if (finished) toast("All set. Design away, then try Library → Dry run.");
+  if (finished) toast("All set. Next: Library → Dry run.");
 }
 async function wizTest(key) {
   await quietSave();
@@ -1224,19 +1511,44 @@ function drawWizard() {
       wizField(c.schedule, "time", "Daily run at", "time"),
       wizField(c.schedule, "every_hours", "Also check every (hours)", "number"),
       h("p", { class: "wiz-dim" }, "0 turns the extra checks off. Automatic runs only start after your first Apply to Silo.")];
-    next = [h("button", { class: "btn", onclick: async () => { try { await quietSave(); go(); } catch (e) { toast("Save failed: " + e.message, true); } } }, "Next")];
+    const nb = h("button", { class: "btn", onclick: async () => {
+      nb.disabled = true; nb.textContent = "Reading your library…";
+      try { await quietSave(); await wizLoadLib(); go(); } catch (e) { toast("Save failed: " + e.message, true); nb.disabled = false; nb.textContent = "Next"; }
+    } }, "Next");
+    next = [nb];
+  } else if (id === "start") {
+    body = []; wizStart(body);
+    next = [h("button", { class: "btn", onclick: async () => { if (W.path === "keep") { if (await wizFinishOverlays()) go(); } else go(); } }, "Next")];
+  } else if (id === "templates") {
+    body = []; wizTemplates(body);
+    next = [h("button", { class: "btn", onclick: async () => { if (await wizFinishOverlays()) go(); } }, "Use these")];
+  } else if (id === "s-trigger") {
+    body = []; wizTrigger(body);
+    next = [h("button", { class: "btn", disabled: !W.draft.conditions[0].field, onclick: go }, "Next")];
+  } else if (id === "s-when") {
+    body = []; wizWhen(body);
+    next = [h("button", { class: "btn", onclick: go }, "Next")];
+  } else if (id === "s-style") {
+    body = []; wizStyle(body);
+    next = [h("button", { class: "btn", onclick: go }, "Next")];
+  } else if (id === "s-text") {
+    body = []; wizText(body);
+    next = [h("button", { class: "btn", onclick: async () => { if (await wizFinishOverlays()) go(); } }, "Create overlay")];
   } else {
     const row = (name, r) => h("li", { class: r ? (r.ok ? "ok" : r.detail === "Skipped" ? "" : "bad") : "" }, h("b", {}, name), h("span", {}, r ? r.detail : "Not tested"));
     body = [h("h1", {}, "You're set up"),
       h("ul", { class: "wiz-sum" }, row("Silo", W.results.silo),
         W.picked.map((k) => row(S.meta.sources.find((s) => s.key === k).name, W.results[k]))),
-      h("p", {}, "Next, open the Designer to tweak the starter overlays, then go to Library and press Dry run to see what every poster would get. When it looks right, press Apply to Silo."),
+      W.made && W.made.length ? h("div", { class: "wiz-made" }, W.made.slice(0, 6).map((o) => h("div", {}, miniPoster(o), h("span", {}, o.name))),
+        W.made.length > 6 ? h("div", { class: "wiz-more" }, `+${W.made.length - 6} more`) : null) : null,
+      h("p", {}, W.path === "scratch" ? "Your overlay is ready. Next, fine-tune it in the Designer, then go to Library and press Dry run to see which posters get it. When it looks right, press Apply to Silo."
+        : "Next, fine-tune your overlays in the Designer, then go to Library and press Dry run to see what every poster would get. When it looks right, press Apply to Silo."),
       h("p", { class: "wiz-dim" }, "You can change any of this in Settings, or run this setup again from there.")];
-    next = [h("button", { class: "btn", onclick: () => closeWizard(true) }, "Start designing")];
+    next = [h("button", { class: "btn", onclick: () => closeWizard(true) }, W.path === "scratch" ? "Open it in the Designer" : "Open the Designer")];
   }
 
   const dots = h("div", { class: "wiz-dots" }, steps.map((_, i) => h("i", { class: i < W.step ? "done" : i === W.step ? "on" : "" })));
-  W.el.replaceChildren(h("div", { class: "wiz" },
+  W.el.replaceChildren(h("div", { class: "wiz" + (["templates", "s-style", "s-text", "s-trigger"].includes(id) ? " wide" : "") },
     h("div", { class: "wiz-top" }, h("div", { class: "brand" }, h("span", { class: "mark" }), "PLACARRD"), dots),
     h("div", { class: "wiz-body" }, body),
     h("div", { class: "wiz-foot" }, back, h("span", { class: "spacer" }), next)));
@@ -1269,7 +1581,8 @@ async function init() {
   $$(".tabs button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
   $$(".side-tabs button").forEach((b) => (b.onclick = () => setSide(b.dataset.side)));
   $("#saveBtn").onclick = save;
-  $("#source").onchange = (e) => setSource(e.target.value);
+  $("#source").onchange = (e) => { S.pickedSource = true; setSource(e.target.value); };
+  initPicker();
   $("#stackChk").onchange = (e) => { S.stacked = e.target.checked; drawCanvas(); };
   $("#poster").addEventListener("pointerdown", onPointerDown);
   $("#svg").addEventListener("pointermove", (e) => { const p = toCanvas(e); $("#cursorPos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`; });
@@ -1319,5 +1632,6 @@ async function init() {
   setSource(S.source);
   checkConn();
   if (!S.cfg.setup_done) openWizard();
+  else if (!S.cfg.overlays_chosen) openWizard("start"); // set up before the overlay step existed: carry on from there
 }
 init();
