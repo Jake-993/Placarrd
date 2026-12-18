@@ -732,7 +732,7 @@ function drawListPreview(col, box, refresh = false) {
       return;
     }
     const when = res.read ? new Date(res.read * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-    box.append(h("div", { class: "panel-head" }, res.whole ? `Today · ${res.count + (res.placeholders || 0)} titles · ${res.placeholders || 0} placeholders`
+    box.append(h("div", { class: "panel-head" }, res.whole ? `Today · ${res.count + (res.placeholders || 0)} titles · ${res.placeholders || 0} placeholder${res.placeholders === 1 ? "" : "s"}`
       : `Today · ${res.count} on Silo` + (res.missing ? ` · ${res.missing} not` : "")),
       h("div", { class: "col-note list-note" },
         h("p", {}, `${res.listed} titles on the list${when ? `, read ${when}` : ""}.`),
@@ -961,8 +961,8 @@ function colTick(obj, key, label, help, after) {
     h("input", { type: "checkbox", checked: !!obj[key], onchange: (e) => { obj[key] = e.target.checked; after?.(); markDirty(); drawCollections(); } }), label);
 }
 function labelExample(M) {
-  return h("div", { class: "label-eg" }, h("div", { class: "ph-poster eg" }, h("b", {}, "A title you don't have"), h("span", { class: "ph-badge" }, M.label || "Not in library")),
-    h("p", { class: "wiz-dim" }, "On Silo a placeholder shows the title's real poster with this label across the bottom, so people can tell it isn't there yet. Pressing play shows a short Coming soon clip."));
+  return h("div", { class: "label-eg" }, h("div", { class: "ph-poster eg" }, h("img", { src: "/samples/label-example.jpg", alt: "" }), h("span", { class: "ph-badge" }, M.label || "Not in library")),
+    h("p", { class: "wiz-dim" }, "On Silo a placeholder has the title's real poster. With the Not in library overlay on (Designer), this label goes across the bottom so people can tell it isn't there yet. Pressing play shows a short Coming soon clip."));
 }
 function colWizField(label, ...kids) { return h("div", { class: "row" }, h("label", {}, label), ...kids); }
 function drawColWizard() {
