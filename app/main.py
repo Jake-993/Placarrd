@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
-from . import engine, placeholders, store, webhooks
+from . import collections, collections_api, engine, placeholders, store, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -104,6 +104,17 @@ def _validate(cfg) -> dict:
         ov["layers"] = [l for l in ov["layers"] if isinstance(l, dict)]
         if not isinstance(ov.get("sample"), dict):
             ov["sample"] = {}
+    cols = cfg.get("collections", [])
+    if not isinstance(cols, list):
+        raise HTTPException(400, "“collections” must be a list")
+    ids = set()
+    for i, c in enumerate(cols):
+        if not isinstance(c, dict) or not c.get("id") or not isinstance(c.get("id"), str):
+            raise HTTPException(400, f"Collection {i + 1} is incomplete")
+        if c["id"] in ids:
+            raise HTTPException(400, f"Collection {i + 1} has a duplicate id")
+        ids.add(c["id"])
+    cfg["collections"] = [collections.normalise(c) for c in cols]
     for key in ("silo", "sources", "schedule", "webhooks"):
         if key in cfg and not isinstance(cfg[key], dict):
             raise HTTPException(400, f"“{key}” must be an object")
@@ -461,6 +472,26 @@ def webhook_new_token():
     return {"token": webhooks.new_token()}
 
 
+# ---------------------------------------------------------------- collections
+app.include_router(collections_api.router, prefix="/api")
+
+
+@app.get("/api/silo/libraries")
+def silo_libraries():
+    cfg = store.load_config()
+    if not cfg["silo"].get("url"):
+        raise HTTPException(502, "Silo isn't set up yet")
+    hit = _cache.get("libraries")
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    try:
+        libs = engine.silo_client(cfg).libraries()
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't read Silo's libraries: {engine.short_error(e)}")
+    _cache["libraries"] = (time.time(), libs)
+    return libs
+
+
 @app.get("/api/run")
 def run_status():
     return engine.RUN
@@ -494,7 +525,7 @@ class AppFiles(StaticFiles):
     /settings/sonarr, /setup/silo...) so a refresh or a shared link opens that page.
     Anything else that isn't there, API routes included, stays a 404."""
 
-    PAGES = {"designer", "library", "activity", "settings", "setup"}
+    PAGES = {"designer", "collections", "library", "activity", "settings", "setup"}
 
     async def get_response(self, path, scope):
         try:

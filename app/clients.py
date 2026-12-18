@@ -132,3 +132,67 @@ class Silo:
             self.s.post(self._abs("/api/v2/auth/impersonation/end"), headers={"Authorization": f"Bearer {token}"}, timeout=TIMEOUT)
         except Exception:
             pass
+
+    # ---- server collections (only ever touches the ones tagged as Placarrd's) ----
+    def _call(self, method: str, path: str, ok404: bool = False, **kw):
+        headers = kw.pop("headers", {})
+        if method in ("PATCH", "DELETE") or path.endswith("/items/order"):
+            headers.setdefault("If-Match", "*")  # Placarrd owns these collections: overwrite deliberately
+        r = self.s.request(method, self._abs(path), headers=headers, timeout=kw.pop("timeout", TIMEOUT), **kw)
+        if ok404 and r.status_code == 404:
+            return None
+        if not r.ok:
+            detail = ""
+            try:
+                body = r.json()
+                detail = body.get("detail") or body.get("title") or ""
+            except Exception:
+                detail = r.text[:200]
+            err = ApiError(f"Silo {method} {path.split('?')[0]}: HTTP {r.status_code} {detail}".strip())
+            err.status = r.status_code
+            raise err
+        return r.json() if r.content and "json" in r.headers.get("content-type", "") else None
+
+    def libraries(self) -> list[dict]:
+        data = self._call("GET", "/api/v2/libraries") or {}
+        return [{"id": str(l.get("id")), "name": l.get("name") or "", "type": l.get("type") or ""}
+                for l in data.get("items") or [] if l.get("id") is not None]
+
+    def admin_collections(self) -> list[dict]:
+        data = self._call("GET", "/api/v2/admin/collections") or {}
+        return data.get("items") or []
+
+    def create_collection(self, body: dict) -> dict:
+        return self._call("POST", "/api/v2/admin/collections", json=body)
+
+    def update_collection(self, cid: str, body: dict) -> dict:
+        return self._call("PATCH", f"/api/v2/admin/collections/{cid}", json=body)
+
+    def delete_collection(self, cid: str) -> None:
+        self._call("DELETE", f"/api/v2/admin/collections/{cid}", ok404=True)
+
+    def collection_members(self, cid: str) -> list[str]:
+        out, cursor = [], None
+        for _ in range(200):
+            params = {"limit": 200, **({"cursor": cursor} if cursor else {})}
+            data = self._call("GET", f"/api/v2/admin/collections/{cid}/items", params=params) or {}
+            out += [str(m.get("media_item_id")) for m in data.get("items") or [] if m.get("media_item_id")]
+            page = data.get("page") or {}
+            cursor = page.get("next_cursor")
+            if not page.get("has_more") or not cursor:
+                break
+        return out
+
+    def add_member(self, cid: str, item_id: str) -> None:
+        self._call("PUT", f"/api/v2/admin/collections/{cid}/items/{item_id}", json={})
+
+    def remove_member(self, cid: str, item_id: str) -> None:
+        self._call("DELETE", f"/api/v2/admin/collections/{cid}/items/{item_id}", ok404=True)
+
+    def order_members(self, cid: str, ids: list[str]) -> None:
+        self._call("PUT", f"/api/v2/admin/collections/{cid}/items/order", json={"ordered_ids": ids})
+
+    def import_collection(self, kind: str, body: dict) -> dict:
+        """kind: tmdb (a chart preset), tmdb-list or mdblist. Silo keeps these in sync itself."""
+        res = self._call("POST", f"/api/v2/admin/collections/import/{kind}", json=body, timeout=90) or {}
+        return res.get("collection") or res

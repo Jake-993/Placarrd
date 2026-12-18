@@ -12,7 +12,7 @@ All of them are optional. Titles are matched across services by TMDB, TVDB and I
 
 | Source | Gives you |
 |---|---|
-| **Silo** | Titles, posters, date added, release date |
+| **Silo** | Titles, posters, date added, release date, genres, ratings (IMDb, TMDB, Rotten Tomatoes), content rating, studios, networks |
 | **Sonarr** | Premieres, finales, next and latest episodes, status, network, genres, **tags** |
 | **Radarr** | Digital, physical and cinema release dates, date added, quality and resolution, studio, **tags** |
 | **Maintainerr** | Days until a title is deleted, and which collection it's in |
@@ -117,6 +117,7 @@ Everything Placarrd's pages do is also available to other programs through a RES
 | Runs | Start a run or dry run, follow its progress and log, restore every original poster |
 | Settings | Read and change Silo, schedule, webhook and service settings |
 | Placeholders, webhooks, images | List and remove placeholders, get the webhook addresses and recent events, upload and delete images |
+| Collections | List, add, change, delete, preview and sync collections |
 | Backup | Export everything (settings, overlays, images, labels) as one file and restore it |
 
 **Labels** let another program decide what a poster says. For example, when someone requests a movie:
@@ -130,6 +131,23 @@ curl -X PUT -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
 Give an overlay the rule **Labels set through the API contains requested** and the text `{api.text}` (or `{api.text.requested}`), and the poster is redrawn within seconds. A label can be set before the title is on Silo, and an expired one is dropped by the next run. `{api.expires_in|when}` shows how long it has left.
 
 Within v1, endpoints and fields are only ever added, never renamed or removed.
+
+## Collections
+
+Placarrd can also keep **server collections** on Silo up to date, like Agregarr does for Plex. Open **Collections**, pick one from **New** or start blank, and press **Sync to Silo** (they also sync on every scheduled run).
+
+![Collections](screens/collections.png)
+
+There are two kinds:
+
+- **Pick with rules.** The same conditions as overlays, using any value from any source, plus a sort and a maximum. For example *Most watched this month* (Tracearr or Tautulli rank), *Coming soon* (placeholders), *Leaving soon* (Maintainerr), *New seasons* and *Returning soon* (Sonarr), *Tagged in Radarr*, *Critically acclaimed* (Silo's ratings). The page previews the titles it would hold from your real library. Placarrd adds, removes and reorders titles on every run.
+- **Follow a list.** A TMDB chart (trending, popular, top rated, now playing, upcoming, airing today, on the air), a public TMDB list or an MDBList list. Placarrd creates it as a Silo synced list and Silo keeps it up to date on the schedule you choose. Private MDBList lists use the MDBList key you set in Silo (Admin → Integrations → Providers).
+
+For each collection you choose its libraries (or let Placarrd use the libraries its titles are in), whether it shows on the Collections tab, and whether it hides while nothing matches.
+
+Placarrd tags everything it creates and only ever changes or deletes its own collections. Switching one off or deleting it removes it from Silo at the next sync. If a Home or library row in Silo still uses it, Silo won't delete it, so Placarrd hides it instead.
+
+Every action is also in the [API](#api) under `/api/v1/collections` (list, add, change, delete, preview, titles, starters, status and sync).
 
 ## Runs and safety
 

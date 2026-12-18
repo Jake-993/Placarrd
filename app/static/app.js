@@ -1775,7 +1775,7 @@ function ovSlug(ov) {
 const findOv = (seg) => S.cfg.overlays.find((o) => ovSlug(o) === seg) || S.cfg.overlays.find((o) => o.id === seg);
 const knownPoster = (id) => id.startsWith("sample:") || (S.library || []).some((r) => r.content_id === id);
 const enc = encodeURIComponent;
-const VIEW_TITLES = { designer: "Designer", library: "Library", activity: "Activity", settings: "Settings" };
+const VIEW_TITLES = { designer: "Designer", collections: "Collections", library: "Library", activity: "Activity", settings: "Settings" };
 
 function currentPath() {
   if (W.el) return `/setup/${wizSteps()[W.step]}`;
@@ -1788,6 +1788,7 @@ function currentPath() {
     return `/library${S.libSel ? "/" + enc(S.libSel) : ""}${q.toString() ? "?" + q : ""}`;
   }
   if (v === "settings") return `/settings${S.setSec ? "/" + enc(S.setSec) : ""}`;
+  if (v === "collections") { const c = curCol(); return `/collections${c ? "/" + enc(colSlug(c)) : ""}`; }
   return "/" + v;
 }
 /* push: a new history entry (a page, overlay, title or wizard step); otherwise the address is corrected in place */
@@ -1821,6 +1822,10 @@ async function applyRoute() {
       S.libSel = a || null;
       if (!S.libSel) $("#libPreview").replaceChildren(h("div", { class: "empty-note" }, "Pick a row to preview its poster."));
       show("library");
+    } else if (view === "collections") {
+      const c = a && findCol(a);
+      if (c) C.id = c.id;
+      show("collections");
     } else if (view === "activity") show("activity");
     else if (view === "settings") { S.setSec = a || null; show("settings"); }
     else {
@@ -1875,6 +1880,7 @@ function show(view) {
   if (view === "activity") poll();
   if (view === "settings") { drawSettings(); if (S.setSec) showSection(S.setSec); }
   if (view === "designer") requestAnimationFrame(drawUI);
+  if (view === "collections") openCollections();
 }
 
 async function init() {
@@ -1942,6 +1948,7 @@ async function init() {
   });
 
   drawNewMenu();
+  initCollections();
   watchRun();
   loadAssets();
   await loadSources();
