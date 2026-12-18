@@ -1,8 +1,9 @@
 # Changelog
 
 Every feature that is added, changed or removed is listed here, newest first, so the README
-and release notes can be updated from one place. Each pull request adds its line under
-**Unreleased**; a release moves those lines under its version number.
+and release notes can be updated from one place. Pull requests don't edit this file: each one adds
+a small file to [`changelog.d/`](changelog.d/README.md), and a release folds them in here under its
+version number (see [RELEASING.md](RELEASING.md)).
 
 ## Unreleased
 
