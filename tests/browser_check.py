@@ -187,13 +187,18 @@ async def main():
 
         print("settings")
         await pg.click(".tabs button[data-view=settings]"); await pg.wait_for_timeout(500)
+        await pg.click(".set-link[data-page=tmdb]"); await pg.wait_for_timeout(400)
         sec = pg.locator(".set-sec:has(h2:has-text('TMDB'))")
         await sec.locator(".switch").click()
         expect(await pg.locator(".set-sec.disabled:has(h2:has-text('TMDB'))").count() == 1, "source switch greys out its settings")
         await pg.locator(".set-sec:has(h2:has-text('TMDB')) .switch").click()
+        expect(await pg.locator(".set-link[data-page=tmdb] .dot.off").count() == 0, "sidebar shows the service as on")
+        await pg.click(".set-link[data-page=sonarr]"); await pg.wait_for_timeout(400)
         await pg.locator(".set-sec:has(h2:has-text('Sonarr')) button:has-text('Save and test')").click(); await pg.wait_for_timeout(1500)
         res = await pg.locator(".set-sec:has(h2:has-text('Sonarr')) .res").text_content()
         expect("Connected" in res, f"test connection: {res}")
+        await pg.click(".set-link[data-page=updates]"); await pg.wait_for_timeout(400)
+        expect(await pg.locator(".upd-ver b").text_content() == await pg.evaluate("S.version.version"), "Updates page shows the version")
 
         print("runs")
         await pg.click(".tabs button[data-view=library]"); await pg.wait_for_timeout(800)
