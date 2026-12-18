@@ -188,12 +188,15 @@ def test_existing_installs_get_the_overlay_once(tmp_path, monkeypatch):
 
 
 def test_trailer_failure_keeps_the_stock_clip(env, monkeypatch):
-    cfg, movies, *_ = env
+    cfg, movies, _, arr, _ = env
     cfg["sources"]["placeholders"]["trailers"] = True
-    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest: False)
-    ph.sync(cfg)
+    arr["movie"][0]["youTubeTrailerId"] = "abc"
+    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest: "Sign in to confirm you're not a bot")
+    said = []
+    ph.sync(cfg, say=said.append)
     vid = movies / "Soon Part 2 (2027) {tmdb-11}" / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4"
     assert vid.stat().st_size == ph.CLIP.stat().st_size
+    assert any("no trailer for Soon: Part 2: Sign in" in s for s in said), said   # the reason shows in the run log
 
 
 def test_trailer_used_when_downloaded(env, monkeypatch):
@@ -205,12 +208,41 @@ def test_trailer_used_when_downloaded(env, monkeypatch):
     def fake(vid, dest):
         got.append(vid)
         dest.write_bytes(b"x" * 60000)
-        return True
+        return None
     monkeypatch.setattr(ph, "fetch_trailer", fake)
     c = ph.sync(cfg)
     assert got == ["abc"] and c["trailers"] == 1
     ph.sync(cfg)
     assert got == ["abc"]  # not fetched again
+
+
+def test_failed_trailers_retry_after_a_ytdlp_update(env, monkeypatch):
+    cfg, _, _, arr, _ = env
+    cfg["sources"]["placeholders"]["trailers"] = True
+    arr["movie"][0]["youTubeTrailerId"] = "abc"
+    tries = []
+    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest: tries.append(vid) or "blocked")
+    monkeypatch.setattr(ph, "ytdlp_version", lambda: "2026.01.01")
+    ph.sync(cfg)
+    ph.sync(cfg)
+    assert tries == ["abc"]            # not again the same day with the same yt-dlp
+    monkeypatch.setattr(ph, "ytdlp_version", lambda: "2026.12.12")
+    ph.sync(cfg)
+    assert tries == ["abc", "abc"]     # a new yt-dlp gets a fresh try
+
+
+def test_movie_trailer_falls_back_to_tmdb(env, monkeypatch):
+    cfg, *_ = env
+    cfg["sources"]["tmdb"].update(enabled=True, api_key="k")
+    asked = []
+
+    def fake_get(s, url, **params):
+        asked.append(url)
+        return {"results": [{"site": "YouTube", "key": "teaser", "type": "Teaser"},
+                            {"site": "YouTube", "key": "trl", "type": "Trailer", "official": True}]}
+    monkeypatch.setattr(ph, "_get", fake_get)
+    item = {"kind": "movie", "trailer": {"youtube": None, "tmdb": 11, "tmdb_kind": "movie"}}
+    assert ph._youtube_id(item, cfg) == "trl" and asked[0].endswith("/3/movie/11/videos")
 
 
 def test_test_button(env, tmp_path):

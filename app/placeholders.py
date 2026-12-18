@@ -35,7 +35,7 @@ CLIP = Path(__file__).resolve().parent / "assets" / "coming-soon.mp4"
 MARKER = ".placarrd-placeholder"
 STATE = "placeholders.json"
 TRAILERS_PER_RUN = 3
-TRAILER_RETRY_DAYS = 7
+TRAILER_RETRY_DAYS = 1
 
 LABELS = {"cinema": "In cinemas", "digital": "On digital", "physical": "On disc", "premiere": "Premieres"}
 
@@ -104,7 +104,7 @@ def wanted_movies(c: dict, radarr: dict, clock: Clock) -> dict:
         key = f"movie:{m['tmdbId']}"
         out[key] = {"kind": "movie", "id": str(m["tmdbId"]), "title": m.get("title"), "year": m.get("year"),
                     "ids": {"tmdb_id": str(m["tmdbId"]), **({"imdb_id": m["imdbId"]} if m.get("imdbId") else {})},
-                    "release": when, "release_type": kind, "trailer": {"youtube": m.get("youTubeTrailerId")}}
+                    "release": when, "release_type": kind, "trailer": {"youtube": m.get("youTubeTrailerId"), "tmdb": m.get("tmdbId"), "tmdb_kind": "movie"}}
     return out
 
 
@@ -132,7 +132,7 @@ def wanted_shows(c: dict, sonarr: dict, clock: Clock) -> dict:
         if sr.get("imdbId"):
             ids["imdb_id"] = sr["imdbId"]
         out[key] = {"kind": "series", "id": str(sr["tvdbId"]), "title": sr.get("title"), "year": sr.get("year"),
-                    "ids": ids, "release": when, "release_type": kind, "trailer": {"tmdb": sr.get("tmdbId")}}
+                    "ids": ids, "release": when, "release_type": kind, "trailer": {"tmdb": sr.get("tmdbId"), "tmdb_kind": "tv"}}
     return out
 
 
@@ -223,6 +223,7 @@ def _refresh_clip(vid: Path) -> None:
 
 # ------------------------------------------------------------------ trailers (optional)
 def _youtube_id(item: dict, cfg: dict) -> str | None:
+    """Radarr's trailer for movies; otherwise TMDB's videos (needs TMDB set up)."""
     t = item.get("trailer") or {}
     if t.get("youtube"):
         return t["youtube"]
@@ -233,21 +234,33 @@ def _youtube_id(item: dict, cfg: dict) -> str | None:
     s = _session({"Authorization": f"Bearer {key}"} if len(key) > 40 else {})
     base = (tmdb.get("base_url") or "https://api.themoviedb.org").rstrip("/")
     params = {} if len(key) > 40 else {"api_key": key}
-    vids = _get(s, f"{base}/3/tv/{t['tmdb']}/videos", **params).get("results") or []
+    kind = "movie" if t.get("tmdb_kind") == "movie" else "tv"
+    vids = _get(s, f"{base}/3/{kind}/{t['tmdb']}/videos", **params).get("results") or []
     vids = [v for v in vids if v.get("site") == "YouTube" and v.get("key")]
     vids.sort(key=lambda v: (v.get("type") != "Trailer", not v.get("official")))
     return vids[0]["key"] if vids else None
 
 
-def fetch_trailer(video_id: str, dest: Path) -> bool:
-    """Swap the stock clip for the real trailer. Needs yt-dlp; any failure keeps the stock clip."""
+def ytdlp_version() -> str | None:
+    try:
+        from yt_dlp.version import __version__
+        return __version__
+    except ImportError:
+        return None
+
+
+def fetch_trailer(video_id: str, dest: Path) -> str | None:
+    """Swap the stock clip for the real trailer. Returns None on success, else why not;
+    any failure keeps the stock clip. YouTube needs yt-dlp's EJS scripts and the deno
+    runtime (both in the image) to hand out the single-file MP4 formats."""
     try:
         import yt_dlp
     except ImportError:
-        return False
+        return "yt-dlp isn't installed"
     tmp = dest.with_name(dest.stem + ".trailer")
-    opts = {"format": "18/best[ext=mp4][vcodec!=none][acodec!=none]", "outtmpl": str(tmp) + ".%(ext)s",
-            "quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 30}
+    opts = {"format": "18/best[ext=mp4][vcodec!=none][acodec!=none][height<=1080]",
+            "outtmpl": str(tmp) + ".%(ext)s", "quiet": True, "no_warnings": True, "noplaylist": True,
+            "socket_timeout": 30, "retries": 2}
     try:
         with yt_dlp.YoutubeDL(opts) as y:
             y.download([f"https://www.youtube.com/watch?v={video_id}"])
@@ -255,12 +268,20 @@ def fetch_trailer(video_id: str, dest: Path) -> bool:
         if not got or got.stat().st_size < 50_000:
             raise RuntimeError("nothing usable downloaded")
         got.replace(dest)
-        return True
+        return None
     except Exception as e:
         log.info("trailer %s: %s", video_id, e)
         for f in dest.parent.glob(tmp.name + ".*"):
             f.unlink(missing_ok=True)
+        msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "").strip()
+        return (msg.splitlines() or ["unknown error"])[0][:200]
+
+
+def _trailer_due(tr: dict, now: float) -> bool:
+    """Not done yet, and either never tried, tried over a day ago, or tried with an older yt-dlp."""
+    if tr.get("state") == "done":
         return False
+    return (now - tr.get("tried", 0) > TRAILER_RETRY_DAYS * 86400) or tr.get("ytdlp") != ytdlp_version()
 
 
 # ------------------------------------------------------------------ the sync
@@ -323,16 +344,25 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
         st[key] = ent
         # optional: replace the stock clip with the real trailer, a few per run
         tr = ent.get("trailer_state") or {}
-        if trailers_left and tr.get("state") != "done" and time.time() - tr.get("tried", 0) > TRAILER_RETRY_DAYS * 86400:
+        if trailers_left and _trailer_due(tr, time.time()):
             trailers_left -= 1
             vid = video_path(root, item)
             try:
                 yt = _youtube_id(item, cfg)
-            except Exception:
-                yt = None
-            done = bool(yt) and vid.exists() and fetch_trailer(yt, vid)
-            ent["trailer_state"] = {"state": "done" if done else "failed", "tried": time.time()}
-            if done:
+                why = None if yt else ("no trailer on Radarr or TMDB" if item["kind"] == "movie"
+                                       else "no trailer on TMDB (shows need TMDB set up)")
+            except Exception as e:
+                from .engine import short_error
+                yt, why = None, f"TMDB: {short_error(e)}"
+            if yt and not vid.exists():
+                why = "placeholder video missing"
+            if yt and not why:
+                why = fetch_trailer(yt, vid)
+            ent["trailer_state"] = {"state": "failed" if why else "done", "tried": time.time(),
+                                    "ytdlp": ytdlp_version(), "why": why}
+            if why:
+                say(f"no trailer for {item['title']}: {why}")
+            else:
                 counts["trailers"] += 1
                 say(f"downloaded trailer: {item['title']}")
     for r in sorted(missing_roots):

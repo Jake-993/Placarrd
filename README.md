@@ -72,7 +72,7 @@ To set it up:
 2. Mount the same folders into Silo and add them as their own library (for example "Coming Soon"). Don't add them to Radarr or Sonarr. A separate library keeps the placeholder and the real title apart, so playing a placeholder never marks the real movie as watched.
 3. Turn on **Coming soon placeholders** in Settings (or in the setup wizard) and press **Save and test**.
 
-Optional: **Use the real trailer** swaps the stock clip for the title's trailer from YouTube (Radarr's trailer for movies, TMDB's for shows, which needs TMDB set up). It tries three a run and falls back to the stock clip if YouTube refuses.
+Optional: **Use the real trailer** swaps the stock clip for the title's trailer from YouTube (Radarr's trailer for movies, falling back to TMDB's; TMDB's for shows, so shows need TMDB set up). It tries three a run and keeps the stock clip if YouTube refuses; the run log in Activity says why, and a failed title is tried again the next day or after an update. The image ships yt-dlp with the JavaScript runtime (Deno) YouTube now needs.
 
 If someone plays a placeholder, the next run clears its watched mark and resume point for that profile (on any account, using Silo's admin impersonation for other accounts), so it never shows as watched or sits in Continue Watching. Lower **Also check every** in Settings if you want that to happen sooner.
 
