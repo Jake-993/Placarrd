@@ -79,6 +79,12 @@ def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=Non
             "match": match, "conditions": conds, "layers": layers, "sample": sample or {}}
 
 
+def missing_overlay() -> dict:
+    """For placeholders of titles a list collection is missing (their label, like Request needed)."""
+    return ov("Not in library", "Bottom", "both", [C("placeholder.active", "true"), C("placeholder.reason", "exists")],
+              band("{placeholder.reason}", "On a list you follow", PLUM))
+
+
 def coming_soon_overlays() -> list[dict]:
     """For coming-soon placeholders. They go first so they win the bottom band."""
     return [
@@ -86,7 +92,7 @@ def coming_soon_overlays() -> list[dict]:
            [C("placeholder.active", "true"), C("placeholder.release_in", "exists")],
            band("Coming soon", "{placeholder.release_label} {placeholder.release_in|date}", AMBER)),
         ov("On its way", "Bottom", "both",
-           [C("placeholder.active", "true"), C("placeholder.release_in", "missing")],
+           [C("placeholder.active", "true"), C("placeholder.release_in", "missing"), C("placeholder.reason", "missing")],
            band("Coming soon", "On its way", AMBER)),
     ]
 
@@ -94,6 +100,7 @@ def coming_soon_overlays() -> list[dict]:
 def default_overlays() -> list[dict]:
     """Order is priority: within a slot the first match wins."""
     return copy.deepcopy([
+        missing_overlay(),
         *coming_soon_overlays(),
         # ---- bottom band ------------------------------------------------------
         ov("Leaving soon", "Bottom", "both", [C("maintainerr.delete_in", "lte", 14)],

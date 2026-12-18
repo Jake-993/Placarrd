@@ -180,8 +180,9 @@ def test_existing_installs_get_the_overlay_once(tmp_path, monkeypatch):
     cfg["sources"]["placeholders"]["enabled"] = True
     store.save_config(cfg)
     cfg = store.load_config()
-    assert cfg["overlays"][0]["name"] == "Coming soon" and cfg["coming_soon_added"]
-    cfg["overlays"] = cfg["overlays"][2:]   # they deleted them: don't bring them back
+    # after Not in library (list collections' placeholders), which must win the bottom band
+    assert [o["name"] for o in cfg["overlays"][:3]] == ["Not in library", "Coming soon", "On its way"] and cfg["coming_soon_added"]
+    cfg["overlays"] = cfg["overlays"][:1] + cfg["overlays"][3:]   # they deleted them: don't bring them back
     store.save_config(cfg)
     assert not any(o["name"] == "Coming soon" for o in store.load_config()["overlays"])
 
