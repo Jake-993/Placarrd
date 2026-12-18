@@ -337,6 +337,20 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
     return counts
 
 
+def remove_one(cfg: dict, key: str, say=log.info) -> bool:
+    """The real file arrived (a webhook told us): take that title's placeholder down now."""
+    roots = _roots(cfg["sources"].get("placeholders") or {})
+    with store._lock:
+        st = load_state()
+        ent = st.get(key)
+        if not ent or not remove_folder(Path(ent["path"]), roots):
+            return False
+        st.pop(key)
+        save_state(st)
+    say(f"removed placeholder: {ent.get('title')}")
+    return True
+
+
 def remove_all(cfg: dict) -> int:
     roots = _roots(cfg["sources"].get("placeholders") or {})
     st = load_state()
