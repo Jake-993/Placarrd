@@ -529,7 +529,7 @@ def restore(bg: BackgroundTasks):
 @app.get("/api/placeholders")
 def list_placeholders():
     return sorted(({"key": k, "title": v.get("title"), "year": v.get("year"), "kind": v.get("kind"),
-                    "release": v.get("release"), "release_type": v.get("release_type")}
+                    "release": v.get("release"), "release_type": v.get("release_type"), "reason": v.get("reason")}
                    for k, v in placeholders.load_state().items()), key=lambda r: r.get("release") or "9999")
 
 
