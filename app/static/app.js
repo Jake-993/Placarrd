@@ -1,0 +1,1175 @@
+/* Placarrd — overlay designer for Silo. No framework, no build step. */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null) el.append(k.nodeType ? k : document.createTextNode(k));
+  return el;
+};
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const uid = () => Math.random().toString(36).slice(2, 8);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const round = (v, d = 1) => Math.round(v * 10 ** d) / 10 ** d;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts,
+    body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body });
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try { msg = (await r.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  const ct = r.headers.get("content-type") || "";
+  return ct.includes("json") ? r.json() : r.blob();
+}
+
+function toast(msg, bad = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast on" + (bad ? " bad" : "");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (t.className = "toast"), 2600);
+}
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  cfg: null, meta: null, ovId: null, sel: null,
+  source: "sample:series", mode: "edit", stacked: true, side: "rules",
+  undo: [], dirty: false, library: null, libErrors: {}, libSel: null, override: {},
+};
+const cur = () => S.cfg.overlays.find((o) => o.id === S.ovId) || S.cfg.overlays[0];
+const layers = () => cur().layers;
+const selLayer = () => layers().find((l) => l.id === S.sel);
+const fieldMeta = (k) => S.meta.fields.find((f) => f.key === k);
+const srcRow = () => (S.library || []).find((r) => r.content_id === S.source);
+
+function markDirty() { S.dirty = true; $("#dirty").classList.add("on"); }
+function snapshot() {
+  S.undo.push({ ov: S.ovId, overlays: JSON.stringify(S.cfg.overlays) });
+  if (S.undo.length > 80) S.undo.shift();
+}
+function undo() {
+  const last = S.undo.pop();
+  if (!last) return;
+  S.cfg.overlays = JSON.parse(last.overlays);
+  S.ovId = last.ov;
+  if (!selLayer()) S.sel = null;
+  markDirty(); drawAll();
+}
+
+/* ------------------------------------------------------------- templating
+   Mirrors app/templating.py so the editor and the server agree. */
+const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+const WD = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+const num = (v) => (v === null || v === undefined || v === "" || typeof v === "boolean" || typeof v === "object" || isNaN(Number(v)) ? null : Number(v));
+function plain(v) {
+  if (v === true) return "yes";
+  if (v === false) return "no";
+  if (Array.isArray(v)) return v.join(", ");
+  return v == null ? "" : String(v);
+}
+function fmtValue(v, name, args, kind) {
+  if (name === "default") return v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.length) ? plain(v) : args[0] || "";
+  if (v === null || v === undefined || v === "") return "";
+  const n = num(v);
+  if (name === "when") {
+    if (n === null) return "";
+    const d = kind === "days_ago" ? -Math.trunc(n) : Math.trunc(n);
+    return d === 0 ? "today" : d === 1 ? "tomorrow" : d === -1 ? "yesterday" : d > 0 ? `in ${d} days` : `${-d} days ago`;
+  }
+  if (["date", "date_long", "month", "weekday", "day"].includes(name)) {
+    if (n === null) return "";
+    const dt = new Date();
+    dt.setDate(dt.getDate() + (kind === "days_ago" ? -Math.trunc(n) : Math.trunc(n)));
+    return { date: `${WD[dt.getDay()]} ${dt.getDate()} ${MONTHS[dt.getMonth()].slice(0, 3)}`, date_long: `${dt.getDate()} ${MONTHS[dt.getMonth()]}`,
+      month: `${MONTHS[dt.getMonth()]} ${dt.getFullYear()}`, weekday: WD[dt.getDay()], day: String(dt.getDate()) }[name];
+  }
+  if (name === "plural") {
+    const [one, many] = args.length >= 2 ? args : ["", args[0] || "s"];
+    return n === 1 ? one : many;
+  }
+  if (name === "ordinal" && n !== null) {
+    const i = Math.trunc(n), m = i % 100;
+    return i + (m >= 10 && m <= 20 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[i % 10] || "th");
+  }
+  if (name === "pad" && n !== null) return String(Math.trunc(n)).padStart(Number(args[0] || 2), "0");
+  if (name === "join" && Array.isArray(v)) return v.join(args.length ? args.join(":") : ", ");
+  if (name === "first" && Array.isArray(v)) return v.length ? String(v[0]) : "";
+  return plain(v);
+}
+function fill(text, fields) {
+  return (text || "").replace(/\{([a-z0-9_.]+)((?:\|[^}|]*)*)\}/g, (m, key, chain) => {
+    if (!(key in fields) && !(key in S.meta.types)) return m; // unknown name: leave visible
+    let out = fields[key] ?? null;
+    if (!chain) return plain(out);
+    for (const part of chain.split("|").slice(1)) {
+      const [name, ...args] = part.split(":");
+      out = fmtValue(out, name.trim(), args, S.meta.types[key] || "");
+    }
+    return out;
+  });
+}
+
+/* ----------------------------------------------------------- conditions */
+const norm = (v) => plain(v).trim().toLowerCase();
+function check(c, f) {
+  const v = f[c.field], t = c.value ?? "";
+  const empty = v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length);
+  if (c.op === "exists") return !empty;
+  if (c.op === "missing") return empty;
+  if (c.op === "true") return v === true || ["true", "yes", "1"].includes(norm(v));
+  if (c.op === "false") return !(v === true || ["true", "yes", "1"].includes(norm(v)));
+  if (v === null || v === undefined || v === "") return c.op === "not_contains" || c.op === "ne";
+  if (c.op === "contains" || c.op === "not_contains") {
+    const hay = Array.isArray(v) ? v.map(norm) : [norm(v)];
+    const needles = String(t).split(",").map(norm).filter(Boolean);
+    const hit = needles.some((n) => hay.some((h) => (Array.isArray(v) ? n === h : h.includes(n))));
+    return c.op === "contains" ? hit : !hit;
+  }
+  if (c.op === "one_of") {
+    const opts = String(t).split(",").map(norm);
+    return (Array.isArray(v) ? v.map(norm) : [norm(v)]).some((x) => opts.includes(x));
+  }
+  const a = num(v), b = num(t);
+  if (c.op === "between") { const lo = num(t), hi = num(c.value2); return a !== null && lo !== null && hi !== null && a >= lo && a <= hi; }
+  if (a !== null && b !== null) return { lte: a <= b, gte: a >= b, lt: a < b, gt: a > b, eq: a === b, ne: a !== b }[c.op] || false;
+  return { eq: norm(v) === norm(t), ne: norm(v) !== norm(t) }[c.op] || false;
+}
+function matches(ov, f, kind) {
+  if (ov.applies !== "both" && ov.applies !== kind) return false;
+  const cs = (ov.conditions || []).filter((c) => c.field);
+  if (!cs.length) return false;
+  const r = cs.map((c) => check(c, f));
+  return ov.match === "any" ? r.some(Boolean) : r.every(Boolean);
+}
+function choose(f, kind) {
+  const taken = new Set(), out = [];
+  for (const ov of S.cfg.overlays) {
+    if (!ov.enabled) continue;
+    const slot = (ov.slot || "Main").trim().toLowerCase();
+    if (taken.has(slot)) continue;
+    if (matches(ov, f, kind)) { taken.add(slot); out.push(ov); }
+  }
+  return out;
+}
+
+/* fields this overlay refers to, in text or rules */
+function usedFields(ov) {
+  const keys = new Set();
+  for (const l of ov.layers) if (l.type === "text") for (const m of (l.text || "").matchAll(/\{([a-z0-9_.]+)/g)) keys.add(m[1]);
+  for (const c of ov.conditions || []) if (c.field) keys.add(c.field);
+  return [...keys].filter((k) => S.meta.types[k]);
+}
+/* values used to preview: real data for a library title, else samples */
+function previewFields() {
+  const ov = cur();
+  const row = srcRow();
+  let base;
+  if (row) base = { ...row.fields };
+  else {
+    // samples only carry the values this overlay uses, so unrelated overlays don't pile on
+    base = { "silo.title": S.source === "sample:movie" ? "Saltwater" : "Descent", "silo.type": previewKind() };
+    for (const k of usedFields(ov)) base[k] = S.meta.samples[k];
+    for (const c of ov.conditions || []) if (c.field) base[c.field] = satisfying(c, base[c.field]);
+    Object.assign(base, ov.sample || {});
+  }
+  return { ...base, ...(S.override[S.source] || {}) };
+}
+/* a sample value that passes this condition, so sample previews show the overlay as it will look */
+function satisfying(c, fallback) {
+  const n = num(c.value), t = S.meta.types[c.field];
+  const first = String(c.value ?? "").split(",")[0].trim();
+  switch (c.op) {
+    case "lte": return n ?? fallback;
+    case "lt": return n !== null ? n - 1 : fallback;
+    case "gte": return n ?? fallback;
+    case "gt": return n !== null ? n + 1 : fallback;
+    case "between": return n ?? fallback;
+    case "eq": return t === "number" || t?.startsWith("days") ? n ?? fallback : c.value;
+    case "one_of": return t === "list" ? [first] : first;
+    case "contains": return t === "list" ? [first] : first || fallback;
+    case "not_contains": return t === "list" ? [] : "";
+    case "missing": return null;
+    case "true": return true;
+    case "false": return false;
+    default: return fallback;
+  }
+}
+const previewKind = () => (srcRow() ? srcRow().kind : S.source === "sample:movie" ? "movie" : "series");
+/* ---------------------------------------------------- text measurement */
+const CAP = { inter: 0.727, narrow: 0.716 };
+const mctx = document.createElement("canvas").getContext("2d");
+function fontCss(l, size) {
+  return l.font === "narrow" ? `700 ${size}px PNarrow` : `${l.font_weight || 800} ${size}px PInter`;
+}
+function measure(text, l, size) {
+  mctx.font = fontCss(l, size);
+  let w = 0;
+  for (const ch of text) w += mctx.measureText(ch).width;
+  const tr = ((l.letter_spacing || 0) * size) / 1000;
+  return w + tr * Math.max(0, [...text].length - 1);
+}
+function textLayout(l, v) {
+  let text = fill(l.text, v);
+  if (l.uppercase !== false) text = text.toUpperCase();
+  let size = Number(l.font_size) || 60;
+  if (l.fit !== false) {
+    const avail = Math.max(10, l.w - 2 * (l.padding || 0));
+    for (let i = 0; i < 40; i++) {
+      const w = measure(text, l, size);
+      if (w <= avail || size <= 8) break;
+      size *= Math.max(0.6, (avail / w) * 0.995);
+    }
+  }
+  const tw = measure(text, l, size);
+  const pad = l.padding || 0;
+  const x = l.align === "left" ? l.x + pad : l.align === "right" ? l.x + l.w - pad - tw : l.x + (l.w - tw) / 2;
+  const base = l.y + l.h / 2 + ((CAP[l.font] || 0.72) * size) / 2;
+  return { text, size, x, base, tracking: ((l.letter_spacing || 0) * size) / 1000 };
+}
+
+/* ------------------------------------------------------------- rendering */
+const N = (x, d = 0) => (Number.isFinite(Number(x)) ? Number(x) : d);
+const COLOR = (c) => (/^#[0-9a-fA-F]{3,8}$/.test(String(c || "")) ? c : "#000000");
+/* everything here can come from a shared file, so numbers are forced to numbers and colours to hex */
+function safeLayer(l) {
+  return { ...l, id: String(l.id || "").replace(/[^A-Za-z0-9_-]/g, ""), x: N(l.x), y: N(l.y), w: Math.max(0, N(l.w, 100)), h: Math.max(0, N(l.h, 100)),
+    rotation: N(l.rotation), opacity: Math.min(1, Math.max(0, N(l.opacity, 1))), radius: Math.max(0, N(l.radius)), stroke_width: Math.max(0, N(l.stroke_width)),
+    from_opacity: N(l.from_opacity), to_opacity: N(l.to_opacity, 0.85), font_size: Math.max(1, N(l.font_size, 60)), letter_spacing: N(l.letter_spacing),
+    padding: N(l.padding), font_weight: N(l.font_weight, 800), fill: COLOR(l.fill), stroke: COLOR(l.stroke), color: COLOR(l.color) };
+}
+function layerSVG(raw, v, live = true) {
+  if (raw.visible === false) return "";
+  const l = safeLayer(raw);
+  const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
+  const tf = l.rotation ? ` transform="rotate(${l.rotation} ${cx} ${cy})"` : "";
+  const op = l.opacity ?? 1;
+  let body = "", defs = "";
+  if (l.type === "rect") {
+    const r = Math.min(l.radius || 0, l.w / 2, l.h / 2);
+    const st = l.stroke_width > 0 ? ` stroke="${l.stroke}" stroke-width="${l.stroke_width}"` : "";
+    body = `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="${r}" fill="${l.fill_enabled === false ? "none" : l.fill}"${st}/>`;
+  } else if (l.type === "ellipse") {
+    const st = l.stroke_width > 0 ? ` stroke="${l.stroke}" stroke-width="${l.stroke_width}"` : "";
+    body = `<ellipse cx="${cx}" cy="${cy}" rx="${l.w / 2}" ry="${l.h / 2}" fill="${l.fill_enabled === false ? "none" : l.fill}"${st}/>`;
+  } else if (l.type === "image") {
+    if (!l.asset) body = `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="none" stroke="#e3a33c" stroke-dasharray="8 6" stroke-width="2"/>`;
+    else body = `<image href="/api/assets/${encodeURIComponent(l.asset)}" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" preserveAspectRatio="${l.fit_mode === "stretch" ? "none" : "xMidYMid meet"}"/>`;
+  } else if (l.type === "gradient") {
+    const hz = l.direction === "horizontal";
+    defs = `<linearGradient id="g${l.id}" x1="0" y1="0" x2="${hz ? 1 : 0}" y2="${hz ? 0 : 1}"><stop offset="0" stop-color="${l.fill}" stop-opacity="${l.from_opacity ?? 0}"/><stop offset="1" stop-color="${l.fill}" stop-opacity="${l.to_opacity ?? 0.85}"/></linearGradient>`;
+    body = `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="url(#g${l.id})"/>`;
+  } else if (l.type === "text") {
+    const t = textLayout(l, v);
+    const fam = l.font === "narrow" ? "PNarrow" : "PInter";
+    const wt = l.font === "narrow" ? 700 : l.font_weight || 800;
+    body = `<text x="${t.x}" y="${t.base}" font-family="${fam}" font-weight="${wt}" font-size="${t.size}" letter-spacing="${t.tracking}" fill="${l.color}" style="font-kerning:none;white-space:pre">${esc(t.text)}</text>`;
+  }
+  if (!live) return { defs, g: `<g opacity="${op}"${tf} style="pointer-events:none">${body}</g>` };
+  return { defs, g: `<g data-id="${l.id}" opacity="${op}"${tf}><rect class="hit" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="transparent"/>${body}</g>` };
+}
+
+/* the overlays drawn together for this preview, bottom first */
+function stackFor(f) {
+  const me = cur();
+  if (!S.stacked) return [me];
+  const chosen = choose(f, previewKind()).filter((o) => o.id !== me.id && (o.slot || "").toLowerCase() !== (me.slot || "").toLowerCase());
+  const all = [...chosen, me];
+  all.sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
+  return all;
+}
+function drawCanvas() {
+  const v = previewFields();
+  const me = cur();
+  const parts = stackFor(v).flatMap((o) => o.layers.map((l) => layerSVG(l, v, o.id === me.id))).filter(Boolean);
+  $("#svg").innerHTML = `<defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}`;
+  drawUI();
+  drawMatch();
+  if (S.mode === "exact") queueExact();
+}
+
+let guides = [];
+function drawUI() {
+  const ui = $("#ui");
+  const l = selLayer() && safeLayer(selLayer());
+  const k = 1000 / ($("#svg").getBoundingClientRect().width || 1000); // canvas units per screen px
+  let out = guides.map((g) => g.axis === "x"
+    ? `<line x1="${g.at}" y1="-2000" x2="${g.at}" y2="3500" stroke="#e3a33c" stroke-width="${k}" stroke-dasharray="${4 * k} ${3 * k}"/>`
+    : `<line x1="-2000" y1="${g.at}" x2="3000" y2="${g.at}" stroke="#e3a33c" stroke-width="${k}" stroke-dasharray="${4 * k} ${3 * k}"/>`).join("");
+  if (l && l.visible !== false) {
+    const cx = l.x + l.w / 2, cy = l.y + l.h / 2;
+    const hs = 7 * k;
+    const handles = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]]
+      .map(([a, b]) => `<rect class="hd" data-h="${a},${b}" x="${cx + (a * l.w) / 2 - hs / 2}" y="${cy + (b * l.h) / 2 - hs / 2}" width="${hs}" height="${hs}" fill="#0f0e0d" stroke="#e3a33c" stroke-width="${1.5 * k}" style="cursor:${cursorFor(a, b, l.rotation)};pointer-events:all"/>`).join("");
+    const ry = l.y - 34 * k;
+    out += `<g transform="rotate(${l.rotation || 0} ${cx} ${cy})">
+      <rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="none" stroke="#e3a33c" stroke-width="${1.5 * k}"/>
+      <line x1="${cx}" y1="${l.y}" x2="${cx}" y2="${ry}" stroke="#e3a33c" stroke-width="${1.5 * k}"/>
+      <circle class="hd" data-h="rot" cx="${cx}" cy="${ry}" r="${5 * k}" fill="#e3a33c" style="cursor:grab;pointer-events:all"/>
+      ${handles}</g>`;
+  }
+  ui.innerHTML = out;
+}
+function cursorFor(a, b, rot = 0) {
+  if (!a && !b) return "move";
+  const ang = (Math.atan2(b, a) * 180) / Math.PI + (rot || 0);
+  const n = ((Math.round(ang / 45) % 4) + 4) % 4;
+  return ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"][n];
+}
+
+let exactTimer, exactUrl, exactSeq = 0;
+function queueExact() {
+  clearTimeout(exactTimer);
+  $("#poster").classList.add("loading");
+  exactTimer = setTimeout(async () => {
+    const seq = ++exactSeq;
+    try {
+      const f = previewFields();
+      const blob = await api("/api/render", { method: "POST", body: { source: S.source, layers: stackFor(f).flatMap((o) => o.layers), vars: f } });
+      if (seq !== exactSeq) return; // a newer render is on its way
+      if (exactUrl) URL.revokeObjectURL(exactUrl);
+      exactUrl = URL.createObjectURL(blob);
+      $("#exactImg").src = exactUrl;
+    } catch (e) { if (seq === exactSeq) toast("Render failed: " + e.message, true); }
+    if (seq === exactSeq) $("#poster").classList.remove("loading");
+  }, 250);
+}
+
+/* -------------------------------------------------------- canvas input */
+function toCanvas(e) {
+  const r = $("#svg").getBoundingClientRect();
+  return { x: ((e.clientX - r.left) / r.width) * 1000, y: ((e.clientY - r.top) / r.height) * 1500 };
+}
+function rot(p, deg) {
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return { x: p.x * c - p.y * s, y: p.x * s + p.y * c };
+}
+
+function snapMove(l, nx, ny) {
+  const k = 1000 / $("#svg").getBoundingClientRect().width;
+  const th = 6 * k;
+  guides = [];
+  const cx = nx + l.w / 2, cy = ny + l.h / 2;
+  if (Math.abs(cx - 500) < th) { nx = 500 - l.w / 2; guides.push({ axis: "x", at: 500 }); }
+  if (Math.abs(cy - 750) < th) { ny = 750 - l.h / 2; guides.push({ axis: "y", at: 750 }); }
+  if (!l.rotation) {
+    for (const edge of [0, 1000]) {
+      if (Math.abs(nx - edge) < th) { nx = edge; guides.push({ axis: "x", at: edge }); }
+      if (Math.abs(nx + l.w - edge) < th) { nx = edge - l.w; guides.push({ axis: "x", at: edge }); }
+    }
+    for (const edge of [0, 1500]) {
+      if (Math.abs(ny - edge) < th) { ny = edge; guides.push({ axis: "y", at: edge }); }
+      if (Math.abs(ny + l.h - edge) < th) { ny = edge - l.h; guides.push({ axis: "y", at: edge }); }
+    }
+  }
+  return [nx, ny];
+}
+
+function onPointerDown(e) {
+  if (S.mode !== "edit" || e.button !== 0) return;
+  const hd = e.target.closest(".hd");
+  const g = e.target.closest("#svg g[data-id]");
+  let l = selLayer();
+  let kind;
+  if (hd && l) kind = hd.dataset.h === "rot" ? "rot" : "size";
+  else if (g) { S.sel = g.dataset.id; l = selLayer(); kind = "move"; drawUI(); drawLayers(); drawInspector(); }
+  else { S.sel = null; drawUI(); drawLayers(); drawInspector(); return; }
+  e.preventDefault();
+  snapshot();
+  const p0 = toCanvas(e);
+  const L0 = { ...l };
+  const [ha, hb] = kind === "size" ? hd.dataset.h.split(",").map(Number) : [0, 0];
+  let moved = false;
+  const move = (ev) => {
+    const p = toCanvas(ev);
+    const d = { x: p.x - p0.x, y: p.y - p0.y };
+    if (!moved && Math.hypot(d.x, d.y) < 1) return;
+    moved = true;
+    if (kind === "move") {
+      let nx = L0.x + d.x, ny = L0.y + d.y;
+      if (!ev.altKey) [nx, ny] = snapMove(l, nx, ny);
+      l.x = round(nx); l.y = round(ny);
+    } else if (kind === "size") {
+      const dl = rot(d, -(L0.rotation || 0));
+      let w = Math.max(4, L0.w + ha * dl.x), hh = Math.max(4, L0.h + hb * dl.y);
+      if (ev.shiftKey && ha && hb) { const s = Math.max(w / L0.w, hh / L0.h); w = L0.w * s; hh = L0.h * s; }
+      const shift = rot({ x: (ha * (w - L0.w)) / 2, y: (hb * (hh - L0.h)) / 2 }, L0.rotation || 0);
+      const cx = L0.x + L0.w / 2 + shift.x, cy = L0.y + L0.h / 2 + shift.y;
+      l.w = round(w); l.h = round(hh); l.x = round(cx - w / 2); l.y = round(cy - hh / 2);
+    } else {
+      const cx = L0.x + L0.w / 2, cy = L0.y + L0.h / 2;
+      let a = (Math.atan2(p.y - cy, p.x - cx) * 180) / Math.PI + 90;
+      a = ((a + 540) % 360) - 180;
+      if (ev.shiftKey) a = Math.round(a / 15) * 15;
+      else for (const s of [-90, -45, 0, 45, 90, 180, -180]) if (Math.abs(a - s) < 2.5) a = s;
+      l.rotation = round(a);
+    }
+    markDirty(); drawCanvas(); syncInspector();
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    guides = []; drawUI();
+    if (!moved) S.undo.pop();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
+/* ------------------------------------------------------------- presets */
+function preset(kind) {
+  const pal = S.cfg.palette;
+  const base = { id: uid(), rotation: 0, opacity: 1, visible: true };
+  const text = (o) => ({ ...base, id: uid(), type: "text", name: "Text", text: "New label", font: "inter", font_weight: 800,
+    font_size: 48, letter_spacing: 80, color: "#F2EDE4", align: "center", uppercase: true, fit: true, padding: 0, ...o });
+  switch (kind) {
+    case "text": return [text({ x: 200, y: 700, w: 600, h: 100 })];
+    case "rect": return [{ ...base, type: "rect", name: "Rectangle", x: 350, y: 650, w: 300, h: 200, fill: pal[0], radius: 0, stroke: "#000000", stroke_width: 0 }];
+    case "pill": return [{ ...base, type: "rect", name: "Pill", x: 300, y: 700, w: 400, h: 80, fill: pal[0], radius: 40, stroke: "#000000", stroke_width: 0 },
+      text({ name: "Pill label", x: 300, y: 700, w: 400, h: 80, font_size: 34, color: "#111111", padding: 36 })];
+    case "ellipse": return [{ ...base, type: "ellipse", name: "Circle", x: 400, y: 650, w: 200, h: 200, fill: pal[0], stroke: "#000000", stroke_width: 0 }];
+    case "ribbon": {
+      const geo = { x: 340, y: 178, w: 900, h: 84, rotation: 45 };
+      return [{ ...base, ...geo, type: "rect", name: "Ribbon", fill: pal[0], radius: 0, stroke: "#000000", stroke_width: 0 },
+        text({ ...geo, name: "Ribbon label", text: "Label", font_weight: 900, font_size: 38, letter_spacing: 140, color: "#111111", padding: 190 })];
+    }
+    case "band": return [{ ...base, type: "rect", name: "Band", x: 0, y: 1360, w: 1000, h: 140, fill: "#0E0D0C", radius: 0, stroke: "#000000", stroke_width: 0, opacity: 0.94 },
+      text({ name: "Band label", x: 40, y: 1360, w: 920, h: 140, font_size: 60, font_weight: 900, letter_spacing: 40 })];
+    case "gradient": return [{ ...base, type: "gradient", name: "Fade", x: 0, y: 1000, w: 1000, h: 500, fill: "#000000", from_opacity: 0, to_opacity: 0.85, direction: "vertical" }];
+    case "image": return [{ ...base, type: "image", name: "Image", x: 380, y: 680, w: 240, h: 140, asset: "", fit_mode: "contain" }];
+  }
+}
+function addLayers(kind) {
+  snapshot();
+  const ls = preset(kind);
+  layers().push(...ls);
+  S.sel = ls[ls.length - 1].id;
+  markDirty(); drawAll();
+  if (kind === "image") pickImage(ls[0]);
+}
+let assetList = [];
+async function loadAssets() { assetList = await api("/api/assets").catch(() => []); }
+function pickImage(l) {
+  const f = h("input", { type: "file", accept: "image/png,image/webp,image/jpeg,image/gif" });
+  f.onchange = async () => {
+    if (!f.files[0]) return;
+    const fd = new FormData();
+    fd.append("file", f.files[0]);
+    try {
+      const r = await fetch("/api/assets", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || r.status);
+      await loadAssets();
+      snapshot();
+      l.asset = j.name;
+      l.name = j.name.replace(/\.png$/, "");
+      const ratio = j.height / j.width;                 // keep the image's shape
+      l.h = Math.round(l.w * ratio);
+      markDirty(); drawAll();
+    } catch (e) { toast("Upload failed: " + e.message, true); }
+  };
+  f.click();
+}
+
+/* -------------------------------------------------------------- layers */
+function drawLayers() {
+  const ul = $("#layers");
+  ul.innerHTML = "";
+  [...layers()].reverse().forEach((l) => {
+    const glyph = l.type === "rect" ? (l.radius >= l.h / 2 - 1 ? "pill" : l.rotation % 90 ? "ribbon" : "rect") : l.type;
+    const sw = l.type === "text" ? l.color : l.type === "image" ? "transparent" : l.fill;
+    const li = h("li", { class: (l.id === S.sel ? "on" : "") + (l.visible === false ? " hidden" : ""),
+      onclick: () => { S.sel = l.id; drawUI(); drawLayers(); drawInspector(); } },
+      h("i", { class: "g g-" + glyph }),
+      h("span", { class: "ln", ondblclick: (e) => rename(e, l) }, l.name || l.type),
+      h("span", { class: "sw", style: `background:${sw}` }),
+      h("button", { class: "eye", title: "Show / hide", onclick: (e) => { e.stopPropagation(); snapshot(); l.visible = l.visible === false; markDirty(); drawAll(); } },
+        l.visible === false ? "Hidden" : "Hide"));
+    ul.append(li);
+  });
+  if (!layers().length) ul.append(h("li", { class: "hidden" }, h("span", { class: "ln" }, "No layers — add one above.")));
+}
+function rename(e, l) {
+  e.stopPropagation();
+  const span = e.currentTarget;
+  const inp = h("input", { type: "text", value: l.name || "" });
+  const done = () => { l.name = inp.value.trim() || l.name; markDirty(); drawLayers(); };
+  inp.addEventListener("keydown", (k) => { if (k.key === "Enter") inp.blur(); if (k.key === "Escape") drawLayers(); });
+  inp.addEventListener("blur", done);
+  span.replaceChildren(inp); inp.focus(); inp.select();
+}
+
+function layerAction(act) {
+  const ls = layers(), i = ls.findIndex((l) => l.id === S.sel);
+  if (i < 0) return;
+  snapshot();
+  if (act === "up" && i < ls.length - 1) [ls[i], ls[i + 1]] = [ls[i + 1], ls[i]];
+  else if (act === "down" && i > 0) [ls[i], ls[i - 1]] = [ls[i - 1], ls[i]];
+  else if (act === "dup") { const c = { ...ls[i], id: uid(), name: (ls[i].name || "") + " copy", x: ls[i].x + 20, y: ls[i].y + 20 }; ls.splice(i + 1, 0, c); S.sel = c.id; }
+  else if (act === "del") { ls.splice(i, 1); S.sel = null; }
+  markDirty(); drawAll();
+}
+
+/* ------------------------------------------------------------ inspector */
+const bound = []; // [input, layerKey, formatter]
+function numF(l, key, label, step = 1, title) {
+  const inp = h("input", { type: "text", value: round(l[key] ?? 0, 1), inputmode: "decimal" });
+  const lab = h("span", { title: title || "Drag to adjust" }, label);
+  const set = (v) => { l[key] = v; markDirty(); drawCanvas(); drawLayers(); };
+  inp.addEventListener("focus", snapshot, { once: false });
+  inp.addEventListener("input", () => { const v = parseFloat(inp.value); if (!isNaN(v)) set(v); });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const v = (parseFloat(inp.value) || 0) + (e.key === "ArrowUp" ? 1 : -1) * step * (e.shiftKey ? 10 : 1);
+      inp.value = round(v, 2); set(round(v, 2));
+    }
+    if (e.key === "Enter") inp.blur();
+  });
+  lab.addEventListener("pointerdown", (e) => {
+    snapshot();
+    const x0 = e.clientX, v0 = parseFloat(inp.value) || 0;
+    const mv = (ev) => { const v = round(v0 + (ev.clientX - x0) * step * (ev.shiftKey ? 10 : 1), 2); inp.value = v; set(v); };
+    const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+  });
+  bound.push([inp, key]);
+  return h("div", { class: "num" }, lab, inp);
+}
+function colorF(l, key, label) {
+  const hex = h("input", { type: "text", value: (l[key] || "#000000").toUpperCase(), maxlength: 7 });
+  const pick = h("input", { type: "color", value: (l[key] || "#000000").slice(0, 7) });
+  const chip = h("label", { class: "chip", style: `background:${l[key]}` }, pick);
+  const set = (v) => { l[key] = v; chip.style.background = v; markDirty(); drawCanvas(); drawLayers(); };
+  pick.addEventListener("pointerdown", snapshot);
+  pick.addEventListener("input", () => { hex.value = pick.value.toUpperCase(); set(pick.value.toUpperCase()); });
+  hex.addEventListener("focus", snapshot);
+  hex.addEventListener("input", () => { if (/^#[0-9a-f]{6}$/i.test(hex.value)) { pick.value = hex.value; set(hex.value.toUpperCase()); } });
+  const pal = h("div", { class: "palette" },
+    S.cfg.palette.map((c) => h("button", { style: `background:${c}`, title: c,
+      onclick: () => { snapshot(); hex.value = c.toUpperCase(); pick.value = c.slice(0, 7); set(c.toUpperCase()); } })),
+    h("button", { class: "add", title: "Add this colour to the palette",
+      onclick: () => { if (!S.cfg.palette.includes(l[key])) { S.cfg.palette.push(l[key]); markDirty(); drawInspector(); } } }, "+"));
+  return [h("div", { class: "row" }, h("label", {}, label), h("div", { class: "color" }, chip, hex)), pal];
+}
+function rangeF(l, key, label, min, max, step, fmt = (v) => v) {
+  const out = h("span", { class: "rangev" }, fmt(l[key] ?? max));
+  const r = h("input", { type: "range", min, max, step, value: l[key] ?? max });
+  r.addEventListener("pointerdown", snapshot);
+  r.addEventListener("input", () => { l[key] = Number(r.value); out.textContent = fmt(l[key]); markDirty(); drawCanvas(); });
+  return h("div", { class: "row" }, h("label", {}, label), r, out);
+}
+function selectF(l, key, label, opts, after) {
+  const sel = h("select", { onchange: (e) => { snapshot(); l[key] = isNaN(e.target.value) ? e.target.value : Number(e.target.value); markDirty(); drawCanvas(); if (after) after(); } },
+    opts.map(([v, t]) => h("option", { value: v, selected: String(l[key]) === String(v) }, t)));
+  return h("div", { class: "row" }, h("label", {}, label), sel);
+}
+function segF(l, key, label, opts) {
+  const seg = h("div", { class: "seg" }, opts.map(([v, t]) => h("button", { class: (l[key] ?? opts[0][0]) === v ? "on" : "",
+    onclick: () => { snapshot(); l[key] = v; markDirty(); drawCanvas(); drawInspector(); } }, t)));
+  return h("div", { class: "row" }, h("label", {}, label), seg);
+}
+function checkF(l, key, label, dflt = true) {
+  const c = h("input", { type: "checkbox", checked: (l[key] ?? dflt) !== false });
+  c.addEventListener("change", () => { snapshot(); l[key] = c.checked; markDirty(); drawCanvas(); });
+  return h("label", { class: "check" }, c, label);
+}
+function sec(title, ...kids) { return h("div", { class: "insp-sec" }, h("div", { class: "insp-title" }, title), ...kids); }
+
+function drawInspector() {
+  const box = $("#inspector");
+  bound.length = 0;
+  box.innerHTML = "";
+  const l = selLayer();
+  if (!l) {
+    box.append(h("div", { class: "insp-empty" },
+      h("p", {}, "Select a layer on the poster or in the list to edit it."),
+      h("p", {}, "Text layers can show any value from your sources, like ", h("span", { class: "mono" }, "{tracearr.viewers}"),
+        " or ", h("span", { class: "mono" }, "{sonarr.premiere_in|when}"), ".")));
+    return;
+  }
+  box.append(sec("Position & size",
+    h("div", { class: "grid2" }, numF(l, "x", "X"), numF(l, "y", "Y"), numF(l, "w", "W"), numF(l, "h", "H")),
+    h("div", { class: "grid2", style: "margin-top:6px" }, numF(l, "rotation", "°", 1, "Rotation"), h("div"))),
+  );
+  if (l.type === "text") {
+    const ta = h("textarea", { rows: 2 }, l.text);
+    ta.addEventListener("focus", snapshot);
+    ta.addEventListener("input", () => { l.text = ta.value; markDirty(); drawCanvas(); drawOverlays(); drawPreviewData(); });
+    box.append(sec("Text", ta, insertUI(ta)));
+    box.append(sec("Type",
+      selectF(l, "font", "Font", [["inter", "Inter"], ["narrow", "Narrow"]], drawInspector),
+      l.font !== "narrow" ? selectF(l, "font_weight", "Weight", [[600, "Semibold"], [800, "Extra bold"], [900, "Black"]]) : null,
+      h("div", { class: "grid2", style: "margin-top:6px" }, numF(l, "font_size", "Size"), numF(l, "letter_spacing", "Trk", 5, "Letter spacing, thousandths of an em")),
+      segF(l, "align", "Align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]]),
+      h("div", { class: "row" }, h("label", {}, ""), checkF(l, "uppercase", "Capitals"), checkF(l, "fit", "Shrink to fit")),
+      h("div", { class: "grid2", style: "margin-top:6px" }, numF(l, "padding", "Pad", 1, "Inner padding used for fitting"), h("div")),
+      ...colorF(l, "color", "Colour"),
+      rangeF(l, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%")));
+  } else if (l.type === "image") {
+    const pick = h("select", {}, h("option", { value: "" }, assetList.length ? "Choose an image…" : "No images yet"),
+      assetList.map((a) => h("option", { value: a, selected: a === l.asset }, a.replace(/\.png$/, ""))));
+    pick.onchange = () => { snapshot(); l.asset = pick.value; markDirty(); drawCanvas(); drawLayers(); };
+    const del = h("button", { class: "tool danger", title: "Delete this image file for every overlay", onclick: async () => {
+      if (!l.asset || !confirm(`Delete ${l.asset}? Overlays using it will show nothing in its place.`)) return;
+      await api(`/api/assets/${encodeURIComponent(l.asset)}`, { method: "DELETE" }).catch((e) => toast(e.message, true));
+      await loadAssets(); drawInspector(); drawCanvas();
+    } }, "Delete file");
+    box.append(sec("Image",
+      h("div", { class: "row" }, h("label", {}, "File"), pick),
+      h("div", { class: "row" }, h("label", {}, ""), h("button", { class: "btn ghost", onclick: () => pickImage(l) }, "Upload…"), del),
+      segF(l, "fit_mode", "Shape", [["contain", "Keep shape"], ["stretch", "Stretch"]]),
+      rangeF(l, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
+      h("p", { class: "helptext" }, "PNG with transparency works best, e.g. network logos or quality badges.")));
+  } else if (l.type === "gradient") {
+    box.append(sec("Fade", segF(l, "direction", "Direction", [["vertical", "Top to bottom"], ["horizontal", "Left to right"]]), ...colorF(l, "fill", "Colour"),
+      rangeF(l, "from_opacity", l.direction === "horizontal" ? "Left" : "Top", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
+      rangeF(l, "to_opacity", l.direction === "horizontal" ? "Right" : "Bottom", 0, 1, 0.01, (v) => Math.round(v * 100) + "%")));
+  } else {
+    box.append(sec("Fill", ...colorF(l, "fill", "Colour"),
+      rangeF(l, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%")));
+    box.append(sec(l.type === "rect" ? "Shape" : "Outline",
+      l.type === "rect" ? h("div", { class: "grid2" }, numF(l, "radius", "R", 1, "Corner radius"),
+        h("button", { class: "tool", onclick: () => { snapshot(); l.radius = Math.min(l.w, l.h) / 2; markDirty(); drawAll(); } }, "Make pill")) : null,
+      h("div", { class: "grid2", style: "margin-top:6px" }, numF(l, "stroke_width", "Line", 1, "Outline width"), h("div")),
+      (l.stroke_width > 0) ? colorF(l, "stroke", "Outline") : []));
+  }
+}
+function syncInspector() {
+  for (const [inp, key] of bound) {
+    if (document.activeElement === inp) continue;
+    const l = selLayer();
+    if (l) inp.value = round(l[key] ?? 0, 1);
+  }
+}
+
+/* ---------------------------------------------------------------- overlays */
+const KIND = { movie: "Films", series: "Shows", both: "Films & shows" };
+function summary(ov) {
+  const cs = (ov.conditions || []).filter((c) => c.field);
+  if (!cs.length) return "No rules yet — it won't show anywhere";
+  const op = Object.fromEntries(S.meta.ops);
+  const one = (c) => {
+    const f = fieldMeta(c.field);
+    const name = f ? f.label.replace(/\s*\((Tracearr|Tautulli)\)$/, "") : c.field;
+    const v = (x) => (x === "" || x == null ? "…" : x);
+    const val = ["exists", "missing", "true", "false"].includes(c.op) ? "" : c.op === "between" ? ` ${v(c.value)}–${v(c.value2)}` : ` ${v(c.value)}`;
+    const lower = /^[A-Z][a-z]/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
+    return `${lower} ${op[c.op] || c.op}${val}`;
+  };
+  const srcs = [...new Set(cs.map((c) => fieldMeta(c.field)?.source_name).filter(Boolean))].join(" + ");
+  return `${srcs}: ` + cs.map(one).join(ov.match === "any" ? " or " : " and ");
+}
+function drawOverlays() {
+  const ol = $("#overlays");
+  ol.innerHTML = "";
+  for (const ov of S.cfg.overlays) {
+    const sw = h("button", { class: "switch" + (ov.enabled ? " on" : ""), title: ov.enabled ? "On" : "Off",
+      onclick: (e) => { e.stopPropagation(); snapshot(); ov.enabled = !ov.enabled; markDirty(); drawOverlays(); drawCanvas(); } });
+    ol.append(h("li", { class: (ov.id === S.ovId ? "on" : "") + (ov.enabled ? "" : " off"), title: summary(ov), onclick: () => selectOverlay(ov.id) },
+      h("span", { class: "nmrow" }, h("span", { class: "nm" }, ov.name), h("span", { class: "slot" }, ov.slot || "Main")), sw,
+      h("span", { class: "eg" }, summary(ov))));
+  }
+}
+function selectOverlay(id) {
+  S.ovId = id; S.sel = null;
+  drawAll();
+}
+async function share(what) {
+  if (what === "import") {
+    const f = h("input", { type: "file", accept: ".json,application/json" });
+    f.onchange = async () => {
+      try {
+        const body = JSON.parse(await f.files[0].text());
+        const r = await api("/api/import", { method: "POST", body });
+        snapshot();
+        const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
+        S.cfg.overlays.splice(i + 1, 0, ...r.overlays);
+        S.ovId = r.overlays[0].id; S.sel = null;
+        await loadAssets();
+        markDirty(); drawAll();
+        toast(`Imported ${r.overlays.length} overlay${r.overlays.length === 1 ? "" : "s"}. Save to keep them.`);
+      } catch (e) { toast("Import failed: " + (e.message || "not a Placarrd file"), true); }
+    };
+    f.click();
+    return;
+  }
+  if (S.dirty) await save();
+  const a = h("a", { href: "/api/export" + (what === "one" ? "?ids=" + encodeURIComponent(S.ovId) : ""), download: "" });
+  document.body.append(a); a.click(); a.remove();
+}
+function overlayAction(act) {
+  const list = S.cfg.overlays, i = list.findIndex((o) => o.id === S.ovId);
+  if (i < 0) return;
+  snapshot();
+  if (act === "up" && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
+  else if (act === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
+  else if (act === "dup") {
+    const c = JSON.parse(JSON.stringify(list[i]));
+    c.id = uid(); c.name += " copy"; c.layers.forEach((l) => (l.id = uid()));
+    list.splice(i + 1, 0, c); S.ovId = c.id;
+  } else if (act === "del") {
+    if (list.length === 1) return toast("Keep at least one overlay", true);
+    list.splice(i, 1); S.ovId = list[Math.max(0, i - 1)].id;
+    toast("Overlay deleted. Ctrl Z to undo.");
+  }
+  S.sel = null; markDirty(); drawAll();
+}
+async function drawNewMenu() {
+  const m = $("#newOvMenu");
+  const presets = await api("/api/presets");
+  m.innerHTML = "";
+  m.append(h("button", { onclick: () => addOverlay({ name: "New overlay", slot: "Top", applies: "both", match: "all", conditions: [{ field: "", op: "lte", value: "" }], layers: preset("pill"), sample: {} }) }, "Blank overlay"));
+  m.append(h("div", { class: "menu-sep" }, "From a starter"));
+  for (const p of presets) m.append(h("button", { onclick: () => addOverlay(p) }, p.name));
+}
+function addOverlay(p) {
+  snapshot();
+  const ov = JSON.parse(JSON.stringify(p));
+  ov.id = uid(); ov.enabled = true; ov.layers.forEach((l) => (l.id = uid()));
+  const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
+  S.cfg.overlays.splice(i + 1, 0, ov);
+  S.ovId = ov.id; S.sel = null; S.side = "rules";
+  markDirty(); drawAll();
+}
+
+/* ------------------------------------------------------------ preview data */
+function drawPreviewData() {
+  const box = $("#previewData");
+  box.innerHTML = "";
+  const f = previewFields();
+  const keys = usedFields(cur());
+  box.append(h("span", { class: "lab" }, srcRow() ? "This title's data" : "Preview values"));
+  if (!keys.length) box.append(h("span", { class: "why" }, "This overlay doesn't use any values yet."));
+  for (const k of keys) {
+    const m = fieldMeta(k);
+    const v = f[k];
+    const inp = h("input", { type: "text", value: Array.isArray(v) ? v.join(", ") : v ?? "", placeholder: "none", title: m.label });
+    inp.addEventListener("input", () => {
+      let val = inp.value;
+      if (m.type === "list") val = val.split(",").map((x) => x.trim()).filter(Boolean);
+      else if (m.type === "bool") val = ["yes", "true", "1"].includes(val.toLowerCase());
+      else if (m.type !== "text" && val !== "" && !isNaN(Number(val))) val = Number(val);
+      else if (val === "") val = null;
+      if (srcRow()) (S.override[S.source] ||= {})[k] = val;
+      else (cur().sample ||= {})[k] = val;
+      drawCanvas();
+    });
+    box.append(h("label", { title: m.label }, k, inp));
+  }
+  if (srcRow() && S.override[S.source]) box.append(h("button", { class: "tool", onclick: () => { delete S.override[S.source]; drawPreviewData(); drawCanvas(); } }, "Reset to real data"));
+}
+function drawMatch() {
+  const el = $("#matchNote");
+  const row = srcRow();
+  if (!row) { el.className = "match"; el.textContent = ""; return; }
+  const f = previewFields();
+  const ov = cur();
+  if (!ov.enabled) { el.className = "match"; el.textContent = "This overlay is switched off"; return; }
+  const got = choose(f, row.kind);
+  if (got.includes(ov)) { el.className = "match yes"; el.textContent = "✓ This title gets this overlay"; return; }
+  const winner = got.find((o) => (o.slot || "").toLowerCase() === (ov.slot || "").toLowerCase());
+  el.className = "match no";
+  el.textContent = matches(ov, f, row.kind) && winner ? `Matches, but “${winner.name}” is higher in the ${ov.slot} slot` : "This title doesn't match the rules";
+}
+
+/* ------------------------------------------------------- insert a value */
+function fieldOptions(kind, includeSilo = true) {
+  const groups = {};
+  for (const f of S.meta.fields) {
+    if (!includeSilo && f.source === "silo") continue;
+    if (kind !== "both" && f.kind !== "both" && f.kind !== kind) continue;
+    (groups[f.source_name] ||= []).push(f);
+  }
+  return Object.entries(groups).map(([name, fs]) => {
+    const enabled = fs[0].source === "silo" || S.cfg.sources[fs[0].source]?.enabled;
+    return h("optgroup", { label: name + (enabled ? "" : " (off)") }, fs.map((f) => h("option", { value: f.key }, f.label)));
+  });
+}
+function insertUI(ta) {
+  const fsel = h("select", {}, h("option", { value: "" }, "Insert a value…"), fieldOptions(cur().applies));
+  const fmt = h("select", {}, h("option", { value: "" }, "as is"), S.meta.formatters.map(([k, d]) => h("option", { value: k, title: d }, k.split(":")[0])));
+  const go = h("button", { class: "tool", onclick: () => {
+    if (!fsel.value) return;
+    snapshot();
+    const tok = `{${fsel.value}${fmt.value ? "|" + fmt.value : ""}}`;
+    const p = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, p) + tok + ta.value.slice(ta.selectionEnd ?? p);
+    ta.dispatchEvent(new Event("input")); ta.focus();
+  } }, "Insert");
+  const syncFmt = () => {
+    const t = S.meta.types[fsel.value] || "";
+    for (const o of fmt.options) {
+      const k = o.value.split(":")[0];
+      o.hidden = !!k && !({ days_in: ["when", "date", "date_long", "month", "weekday", "default"], days_ago: ["when", "date", "date_long", "month", "weekday", "default"],
+        number: ["plural", "ordinal", "default"], list: ["join", "default"], text: ["default"], bool: [] }[t] || []).includes(k);
+    }
+    if (fmt.selectedOptions[0]?.hidden) fmt.value = "";
+  };
+  fsel.onchange = syncFmt; syncFmt();
+  return [h("div", { class: "insert" }, fsel, fmt, go),
+    h("p", { class: "helptext" }, "Days fields read best with ", h("span", { class: "mono" }, "when"), " or ", h("span", { class: "mono" }, "date"), ". Use ", h("span", { class: "mono" }, "plural:person:people"), " after a number.")];
+}
+
+/* ------------------------------------------------------------------ rules */
+function opsFor(type) {
+  const all = S.meta.ops;
+  const allow = { days_in: ["lte", "gte", "lt", "gt", "eq", "between", "exists", "missing"], days_ago: ["lte", "gte", "lt", "gt", "eq", "between", "exists", "missing"],
+    number: ["lte", "gte", "lt", "gt", "eq", "ne", "between", "exists", "missing"], text: ["eq", "ne", "one_of", "contains", "not_contains", "exists", "missing"],
+    list: ["contains", "not_contains", "exists", "missing"], bool: ["true", "false"] }[type] || all.map((o) => o[0]);
+  return all.filter(([k]) => allow.includes(k));
+}
+function drawRules() {
+  const box = $("#rulesPanel");
+  box.innerHTML = "";
+  const ov = cur();
+  const name = h("input", { type: "text", value: ov.name });
+  name.addEventListener("focus", snapshot);
+  name.addEventListener("input", () => { ov.name = name.value; markDirty(); drawOverlays(); });
+  const slots = [...new Set(S.cfg.overlays.map((o) => o.slot).filter(Boolean))];
+  const slot = h("input", { type: "text", value: ov.slot || "", list: "slotList" });
+  slot.addEventListener("focus", snapshot);
+  slot.addEventListener("input", () => { ov.slot = slot.value; markDirty(); drawOverlays(); drawCanvas(); });
+  const seg = (key, opts) => h("div", { class: "seg" }, opts.map(([v, t]) => h("button", { class: ov[key] === v ? "on" : "",
+    onclick: () => { snapshot(); ov[key] = v; markDirty(); drawRules(); drawOverlays(); drawCanvas(); } }, t)));
+
+  box.append(sec("Overlay",
+    h("div", { class: "row" }, h("label", {}, "Name"), name),
+    h("div", { class: "row" }, h("label", {}, "Slot"), slot, h("datalist", { id: "slotList" }, slots.map((s) => h("option", { value: s })))),
+    h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows. Different slots stack."),
+    h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Films"], ["series", "Shows"], ["both", "Both"]]))));
+
+  const list = h("div", { class: "conds" });
+  const f = previewFields();
+  ov.conditions ||= [];
+  ov.conditions.forEach((c, i) => {
+    if (i > 0) list.append(h("div", { class: "joiner" }, ov.match === "any" ? "or" : "and"));
+    const m = fieldMeta(c.field);
+    const fsel = h("select", {}, h("option", { value: "" }, "Choose a value…"), fieldOptions(ov.applies));
+    fsel.value = c.field || "";
+    fsel.onchange = () => { snapshot(); c.field = fsel.value; const ops = opsFor(S.meta.types[c.field]); if (!ops.some(([k]) => k === c.op)) c.op = ops[0][0]; markDirty(); drawRules(); drawOverlays(); drawCanvas(); drawPreviewData(); };
+    const osel = h("select", {}, opsFor(m?.type).map(([k, t]) => h("option", { value: k, selected: k === c.op }, t)));
+    osel.onchange = () => { snapshot(); c.op = osel.value; markDirty(); drawRules(); drawOverlays(); drawCanvas(); };
+    const needsVal = !["exists", "missing", "true", "false"].includes(c.op);
+    const numeric = m && (m.type === "number" || m.type.startsWith("days")) && c.op !== "one_of";
+    const valIn = (key, ph) => { const x = h("input", { type: numeric ? "number" : "text", step: "any", value: c[key] ?? "", placeholder: ph }); x.addEventListener("focus", snapshot);
+      x.addEventListener("input", () => { c[key] = x.value; markDirty(); drawOverlays(); drawCanvas(); }); return x; };
+    const unit = m && m.type.startsWith("days") ? "days" : m?.type === "list" || c.op === "one_of" ? "comma separated" : "";
+    const src = m && m.source !== "silo" && !S.cfg.sources[m.source]?.enabled ? h("div", { class: "off" }, `${m.source_name} is off — turn it on in Settings.`) : null;
+    const now = c.field ? h("div", { class: "now" }, `${srcRow() ? "This title" : "Preview"}: ${plain(f[c.field]) || "no value"} ${c.field && check(c, f) ? "✓" : "✗"}`) : null;
+    list.append(h("div", { class: "cond" },
+      h("button", { class: "tool x", title: "Remove", onclick: () => { snapshot(); ov.conditions.splice(i, 1); markDirty(); drawRules(); drawOverlays(); drawCanvas(); drawPreviewData(); } }, "Remove"),
+      fsel, needsVal ? h("div", { class: c.op === "between" ? "two" : "" }, osel, h("div", { class: c.op === "between" ? "two" : "" },
+        valIn("value", unit || "value"), c.op === "between" ? valIn("value2", "and") : null)) : osel, src, now));
+  });
+  const noRules = !ov.conditions.some((c) => c.field);
+  box.append(sec("Show it when",
+    noRules ? h("p", { class: "warn" }, "Add at least one condition. An overlay without rules never appears on a poster.") : null,
+    h("div", { class: "row" }, h("label", {}, "Match"), seg("match", [["all", "All of these"], ["any", "Any of these"]])),
+    h("div", { style: "margin-top:10px" }, list),
+    h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { snapshot(); ov.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawRules(); } }, "Add a condition")));
+}
+function setSide(side) {
+  S.side = side;
+  $$(".side-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.side === side));
+  $("#rulesPanel").classList.toggle("on", side === "rules");
+  $("#designPanel").classList.toggle("on", side === "design");
+}
+
+function drawCopyMenu() {
+  const m = $("#copyMenu");
+  m.innerHTML = "";
+  for (const o of S.cfg.overlays) {
+    if (o.id === S.ovId) continue;
+    m.append(h("button", { onclick: () => {
+      snapshot();
+      cur().layers = JSON.parse(JSON.stringify(o.layers)).map((l) => ({ ...l, id: uid() }));
+      S.sel = null; markDirty(); drawAll(); m.classList.remove("open");
+      toast(`Copied the design from ${o.name}. Ctrl Z to undo.`);
+    } }, o.name));
+  }
+}
+
+function drawAll() { setSide(S.side); drawOverlays(); drawRules(); drawLayers(); drawInspector(); drawPreviewData(); drawCanvas(); drawCopyMenu(); }
+
+/* -------------------------------------------------------------- sources */
+async function loadSources() {
+  const sel = $("#source");
+  sel.innerHTML = "";
+  sel.append(h("optgroup", { label: "Samples" },
+    h("option", { value: "sample:series" }, "Descent (show)"),
+    h("option", { value: "sample:movie" }, "Saltwater (film)")));
+  try {
+    const res = await api("/api/library");
+    S.library = res.rows; S.libErrors = res.errors || {};
+    const sorted = [...S.library].sort((a, b) => (b.overlays.length - a.overlays.length) || (a.title || "").localeCompare(b.title || ""));
+    sel.append(h("optgroup", { label: "Your library" }, sorted.slice(0, 600).map((r) =>
+      h("option", { value: r.content_id }, `${r.title}${r.overlays.length ? "  — " + r.overlays.map(ovName).join(", ") : ""}`))));
+  } catch {
+    sel.append(h("option", { value: "", disabled: true }, "Connect Silo in Settings to use your own posters"));
+  }
+  sel.value = S.source;
+}
+const ovName = (id) => (S.cfg.overlays.find((o) => o.id === id) || {}).name || "?";
+function setSource(src) {
+  S.source = src;
+  const row = srcRow();
+  if (row && row.overlays.length && !row.overlays.includes(S.ovId)) S.ovId = row.overlays[0];
+  $("#posterImg").src = `/api/poster/${encodeURIComponent(src)}`;
+  drawAll();
+}
+
+/* -------------------------------------------------------------- library */
+async function loadLibrary(refresh = false) {
+  const tb = $("#libTable tbody");
+  $("#libSub").textContent = "Loading…";
+  $(".lib-body").querySelector(".blank")?.remove();
+  try {
+    const res = await api("/api/library" + (refresh ? "?refresh=1" : ""));
+    S.library = res.rows; S.libErrors = res.errors || {};
+  } catch (e) {
+    S.library = null; tb.innerHTML = "";
+    $("#libSub").textContent = "What each title would show today.";
+    $("#libTable").style.display = "none";
+    $(".lib-body").prepend(h("div", { class: "blank" }, h("h2", {}, "Can't reach Silo"), h("p", {}, e.message),
+      h("p", {}, "Add your details in ", h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); show("settings"); } }, "Settings"), ".")));
+    return;
+  }
+  $("#libTable").style.display = "";
+  const errs = Object.entries(S.libErrors).map(([k, e]) => `${k}: ${e}`);
+  $("#libSub").textContent = `${S.library.length} titles · ${S.library.filter((r) => r.overlays.length).length} with an overlay today · ${S.library.filter((r) => r.applied.length).length} overlaid on Silo` + (errs.length ? ` · problems: ${errs.join("; ")}` : "");
+  drawLibrary();
+}
+function drawLibrary() {
+  const tb = $("#libTable tbody");
+  const q = $("#libSearch").value.toLowerCase();
+  const f = $("#libFilter").value;
+  tb.innerHTML = "";
+  const rows = (S.library || []).filter((r) => (!q || (r.title || "").toLowerCase().includes(q)) &&
+    (f === "all" || (f === "active" ? r.overlays.length || r.applied.length : f === "nodata" ? !r.sources.length : r.kind === f)));
+  rows.sort((a, b) => (b.overlays.length - a.overlays.length) || (a.title || "").localeCompare(b.title || ""));
+  for (const r of rows.slice(0, 800)) {
+    const chips = r.overlays.map((id) => {
+      const ov = S.cfg.overlays.find((o) => o.id === id);
+      const t = ov && ov.layers.find((l) => l.type === "text" && l.visible !== false);
+      return h("span", { class: "tag live", title: ov ? ov.name : "" }, t ? fill(t.text, r.fields) || ov.name : ovName(id));
+    });
+    tb.append(h("tr", { class: S.libSel === r.content_id ? "on" : "", onclick: () => libPreview(r) },
+      h("td", {}, h("img", { class: "thumb", loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=90` })),
+      h("td", {}, r.title, h("span", { class: "yr" }, `${r.year || ""} · ${r.kind === "movie" ? "Film" : "Show"}`)),
+      h("td", {}, chips.length ? h("div", { class: "chips" }, chips) : h("span", { class: "why" }, "—")),
+      h("td", { class: "src-mini" }, r.sources.join(" · ") || "—"),
+      h("td", { class: "silo-now" }, siloNow(r))));
+  }
+  if (!rows.length) tb.append(h("tr", {}, h("td", { colspan: 5, class: "why", style: "padding:28px" }, "Nothing matches.")));
+  if (rows.length > 800) tb.append(h("tr", {}, h("td", { colspan: 5, class: "why", style: "padding:18px 28px" }, `Showing the first 800 of ${rows.length}. Search to find the rest.`)));
+}
+function siloNow(r) {
+  const today = r.overlays.map(ovName).sort().join(" + ");
+  const now = [...r.applied].sort().join(" + ");
+  if (today !== now) return h("span", { class: "tag pending", title: now ? `Now: ${now}` : "Original poster" }, today ? "Changes next run" : "Restores next run");
+  return now ? h("span", { class: "why", title: now }, r.applied.length === 1 ? "Overlaid" : `${r.applied.length} overlays`) : h("span", { class: "why" }, "Original");
+}
+
+async function libPreview(r) {
+  S.libSel = r.content_id;
+  drawLibrary();
+  const box = $("#libPreview");
+  box.innerHTML = "";
+  const img = h("img", { alt: r.title });
+  const names = r.overlays.map(ovName);
+  box.append(img, h("h3", {}, r.title), h("p", { class: "why" }, names.length ? names.join(" + ") : "No overlay today"));
+  box.append(h("button", { class: "btn ghost", onclick: () => { show("designer"); $("#source").value = r.content_id; setSource(r.content_id); } }, "Open in designer"));
+  const chosen = r.overlays.map((id) => S.cfg.overlays.find((o) => o.id === id)).filter(Boolean)
+    .sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
+  if (chosen.length) {
+    try {
+      const blob = await api("/api/render", { method: "POST", body: { source: r.content_id, layers: chosen.flatMap((o) => o.layers), vars: r.fields } });
+      if (S.libSel === r.content_id) img.src = URL.createObjectURL(blob);
+    } catch (e) { box.append(h("p", { class: "why" }, e.message)); }
+  } else img.src = `/api/poster/${encodeURIComponent(r.content_id)}`;
+  const data = Object.entries(r.fields).filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && !v.length));
+  box.append(h("div", { class: "insp-title", style: "margin-top:18px" }, "Data for this title"),
+    h("pre", { class: "log", style: "padding:0;font-size:11px" }, data.map(([k, v]) => `${k.padEnd(28)} ${plain(v)}`).join("\n")));
+}
+
+/* ------------------------------------------------------------- activity */
+let pollT;
+async function startRun(dry) {
+  if (S.dirty) await save();
+  try { await api("/api/run", { method: "POST", body: { dry } }); show("activity"); poll(); watchRun(); }
+  catch (e) { toast(e.message, true); }
+}
+let chipT;
+async function watchRun() {
+  clearTimeout(chipT);
+  const r = await api("/api/run").catch(() => null);
+  const chip = $("#runningChip");
+  if (r && r.running) {
+    const [done, total] = r.progress || [0, 0];
+    chip.textContent = `${r.dry ? "Dry run" : "Applying"} ${done}/${total}`;
+    chip.style.display = "";
+    chipT = setTimeout(watchRun, 2500);
+  } else {
+    if (chip.style.display === "" && r) { toast(r.dry ? "Dry run finished" : "Run finished"); if (S.library) loadLibrary(); }
+    chip.style.display = "none";
+  }
+}
+async function poll() {
+  clearTimeout(pollT);
+  const r = await api("/api/run").catch(() => null);
+  if (!r) return;
+  const sm = r.summary || {};
+  $("#counts").innerHTML = ["applied", "restored", "unchanged", "skipped", "failed"].map((k) => `<div><b>${sm[k] ?? "–"}</b><span>${k}</span></div>`).join("");
+  const logEl = $("#log");
+  const atEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+  logEl.textContent = (r.log || []).join("\n") || "Nothing has run yet.";
+  if (atEnd) logEl.scrollTop = logEl.scrollHeight; // follow new lines unless you've scrolled up to read
+  const [done, total] = r.progress || [0, 0];
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  $("#progress").style.display = r.running && total ? "" : "none";
+  $("#progress span").style.width = pct + "%";
+  $("#actSub").textContent = r.running ? `${r.dry ? "Dry run — nothing is uploaded" : "Running"} · ${done} of ${total} titles`
+    : r.finished ? `Last ${r.dry ? "dry run" : "run"} finished ${new Date(r.finished * 1000).toLocaleTimeString()}.` : "No runs yet since the container started.";
+  if (r.running) pollT = setTimeout(poll, 1200);
+}
+
+/* ------------------------------------------------------------- settings */
+function field(obj, key, lab, type = "text", hint) {
+  let i;
+  if (type === "bool") {
+    i = h("input", { type: "checkbox", checked: !!obj[key] });
+    i.onchange = () => { obj[key] = i.checked; markDirty(); };
+    i = h("span", {}, i);
+  } else {
+    i = h("input", { type: type === "secret" ? "password" : type, value: obj[key] ?? "", autocomplete: "off", spellcheck: "false" });
+    i.addEventListener("input", () => { obj[key] = type === "number" ? Number(i.value) : i.value; markDirty(); });
+  }
+  return [h("label", { class: "frow" }, h("span", {}, lab), i), hint ? h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, hint)) : null];
+}
+function testBtn(key) {
+  const res = h("span", { class: "res" });
+  const b = h("button", { class: "btn ghost", onclick: async () => {
+    await save(); res.className = "res"; res.textContent = "Testing…";
+    const r = await api(`/api/test/${key}`, { method: "POST" }).catch((e) => ({ ok: false, detail: e.message }));
+    res.className = "res " + (r.ok ? "ok" : "bad"); res.textContent = r.detail;
+  } }, "Save and test");
+  return h("div", { class: "frow test-row" }, h("span"), h("div", { style: "display:flex;gap:10px;align-items:center" }, b, res));
+}
+function drawSettings() {
+  const g = $("#settings");
+  g.innerHTML = "";
+  const c = S.cfg;
+  g.append(h("div", { class: "set-sec" }, h("h2", {}, "Silo"),
+    h("p", { class: "about" }, "Where posters are read from and uploaded to. Needs an admin API key."),
+    field(c.silo, "url", "Address", "text", "e.g. http://192.168.1.20:8090"),
+    field(c.silo, "api_key", "API key", "secret"),
+    field(c.silo, "series", "Shows", "bool"), field(c.silo, "movies", "Films", "bool"),
+    field(c.silo, "library_id", "Library ID", "text", "Optional. Empty means every library."),
+    field(c.silo, "auth_header", "Auth header"), field(c.silo, "auth_prefix", "Auth prefix", "text", "Defaults: Authorization / “Bearer ”."),
+    testBtn("silo")));
+  for (const s of S.meta.sources) {
+    const conf = c.sources[s.key] ||= { enabled: false };
+    const secEl = h("div", { class: "set-sec" + (conf.enabled ? "" : " disabled") });
+    const sw = h("button", { class: "switch" + (conf.enabled ? " on" : ""), onclick: () => { conf.enabled = !conf.enabled; markDirty(); drawSettings(); } });
+    secEl.append(...[h("h2", { class: "src-head" }, s.name, sw), h("p", { class: "about" }, s.about),
+      s.settings.map(([k, lab, t]) => field(conf, k, lab, t)), testBtn(s.key)].flat(Infinity).filter(Boolean));
+    g.append(secEl);
+  }
+  g.append(h("div", { class: "set-sec" }, h("h2", {}, "Schedule"),
+    field(c, "timezone", "Time zone", "text", "IANA name, e.g. Europe/London. Day counts flip at midnight here."),
+    field(c.schedule, "time", "Daily run at", "time"),
+    field(c.schedule, "every_hours", "Also check every", "number", "Hours. 0 turns it off. Unchanged posters are never re-uploaded."),
+    field(c.schedule, "enabled", "Run automatically", "bool"),
+    c.schedule.armed ? null : h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, "Automatic runs start after you press Apply to Silo for the first time, so nothing is uploaded before you've checked the designs."))));
+}
+async function checkConn() {
+  const r = await api("/api/check").catch(() => ({}));
+  const names = { silo: "Silo", ...Object.fromEntries(S.meta.sources.map((s) => [s.key, s.name])) };
+  $("#setup").style.display = r.silo && r.silo.ok ? "none" : "";
+  $("#conn").innerHTML = Object.entries(r).map(([k, v]) => `<span class="${v.ok ? "ok" : "bad"}" title="${esc((names[k] || k) + ": " + (v.ok ? "connected" : v.error || "not connected"))}">${names[k] || k}</span>`).join("");
+}
+
+/* ------------------------------------------------------------------ app */
+async function save() {
+  try {
+    S.cfg = await api("/api/config", { method: "PUT", body: S.cfg });
+    S.dirty = false; $("#dirty").classList.remove("on");
+    toast("Saved");
+  } catch (e) { toast("Save failed: " + e.message, true); }
+}
+function show(view) {
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
+  $$(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + view));
+  if (view === "library") loadLibrary();
+  if (view === "activity") poll();
+  if (view === "settings") drawSettings();
+  if (view === "designer") requestAnimationFrame(drawUI);
+}
+
+async function init() {
+  [S.cfg, S.meta] = await Promise.all([api("/api/config"), api("/api/meta")]);
+  S.ovId = S.cfg.overlays[0].id;
+  await Promise.all(["600 20px PInter", "800 20px PInter", "900 20px PInter", "700 20px PNarrow"].map((f) => document.fonts.load(f)));
+
+  $$(".tabs button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
+  $$(".side-tabs button").forEach((b) => (b.onclick = () => setSide(b.dataset.side)));
+  $("#saveBtn").onclick = save;
+  $("#source").onchange = (e) => setSource(e.target.value);
+  $("#stackChk").onchange = (e) => { S.stacked = e.target.checked; drawCanvas(); };
+  $("#poster").addEventListener("pointerdown", onPointerDown);
+  $("#svg").addEventListener("pointermove", (e) => { const p = toCanvas(e); $("#cursorPos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`; });
+  $$("#modeSeg button").forEach((b) => (b.onclick = () => {
+    S.mode = b.dataset.mode;
+    $$("#modeSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    $("#poster").classList.toggle("exact-mode", S.mode === "exact");
+    if (S.mode === "exact") queueExact();
+  }));
+  $$("#shareMenu button").forEach((b) => (b.onclick = () => share(b.dataset.share)));
+  for (const [b, m] of [["#addBtn", "#addMenu"], ["#copyBtn", "#copyMenu"], ["#newOvBtn", "#newOvMenu"], ["#shareBtn", "#shareMenu"]])
+    $(b).onclick = (e) => { e.stopPropagation(); $$(".menu").forEach((x) => x !== $(m) && x.classList.remove("open")); $(m).classList.toggle("open"); };
+  document.addEventListener("click", () => $$(".menu").forEach((x) => x.classList.remove("open")));
+  $$("#addMenu button").forEach((b) => (b.onclick = () => { addLayers(b.dataset.add); setSide("design"); }));
+  $$(".layer-tools button").forEach((b) => (b.onclick = () => layerAction(b.dataset.act)));
+  $$(".rail-tools button[data-ov]").forEach((b) => (b.onclick = () => overlayAction(b.dataset.ov)));
+  $("#libRefresh").onclick = () => loadLibrary(true);
+  $("#libSearch").oninput = drawLibrary;
+  $("#libFilter").onchange = drawLibrary;
+  $("#dryBtn").onclick = () => startRun(true);
+  $("#runBtn").onclick = () => startRun(false);
+  $("#restoreBtn").onclick = async () => {
+    if (!confirm("Upload the saved original poster back to Silo for every overlaid title?")) return;
+    await api("/api/restore", { method: "POST" }).catch((e) => toast(e.message, true));
+    poll(); watchRun();
+  };
+  window.addEventListener("resize", drawUI);
+  window.addEventListener("beforeunload", (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
+  document.addEventListener("keydown", (e) => {
+    const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); return; }
+    if (typing || !$("#view-designer").classList.contains("on")) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(); return; }
+    const l = selLayer();
+    if (!l) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === "d") { e.preventDefault(); layerAction("dup"); return; }
+    if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); layerAction("del"); return; }
+    const step = e.shiftKey ? 10 : 1;
+    const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (mv) { e.preventDefault(); snapshot(); l.x += mv[0]; l.y += mv[1]; markDirty(); drawCanvas(); syncInspector(); }
+  });
+
+  drawNewMenu();
+  watchRun();
+  loadAssets();
+  await loadSources();
+  setSource(S.source);
+  checkConn();
+}
+init();

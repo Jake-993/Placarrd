@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Placarrd</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 24'%3E%3Crect width='16' height='24' rx='1' fill='%23e3a33c'/%3E%3Crect y='17' width='16' height='4' fill='%23111'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark"></span>PLACARRD<span class="for">for Silo</span></div>
+  <nav class="tabs">
+    <button data-view="designer" class="on">Designer</button>
+    <button data-view="library">Library</button>
+    <button data-view="activity">Activity</button>
+    <button data-view="settings">Settings</button>
+  </nav>
+  <a class="running" id="runningChip" href="#" data-goto="activity" style="display:none"></a>
+  <div class="conn" id="conn"></div>
+  <div class="top-actions">
+    <span class="dirty" id="dirty">Unsaved changes</span>
+    <button class="btn" id="saveBtn">Save</button>
+  </div>
+</header>
+
+<main>
+  <!-- DESIGNER -->
+  <section class="view designer on" id="view-designer">
+    <aside class="rail">
+      <div class="rail-head">Overlays
+        <div class="head-tools">
+          <div class="menu-wrap">
+            <button class="tool" id="newOvBtn">New</button>
+            <div class="menu" id="newOvMenu"></div>
+          </div>
+        </div>
+      </div>
+      <ol class="statuses" id="overlays"></ol>
+      <div class="rail-tools">
+        <button class="tool" data-ov="up">Up</button>
+        <button class="tool" data-ov="down">Down</button>
+        <button class="tool" data-ov="dup">Duplicate</button>
+        <button class="tool danger" data-ov="del">Delete</button>
+        <div class="menu-wrap">
+          <button class="tool" id="shareBtn">Share</button>
+          <div class="menu up" id="shareMenu">
+            <button data-share="one">Export this overlay</button>
+            <button data-share="all">Export all overlays</button>
+            <button data-share="import">Import from a file…</button>
+          </div>
+        </div>
+      </div>
+      <div class="rail-foot">
+        <p>Overlays in the same <b>slot</b> replace each other — the highest one that matches wins. Different slots stack on the same poster.</p>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <div class="stage-bar">
+        <label class="field inline">
+          <span>Poster</span>
+          <select id="source"></select>
+        </label>
+        <span class="match" id="matchNote"></span>
+        <div class="spacer"></div>
+        <label class="check" title="Also draw the overlays from other slots that this title gets"><input type="checkbox" id="stackChk" checked> Show stacked</label>
+        <div class="seg" id="modeSeg">
+          <button data-mode="edit" class="on">Edit</button>
+          <button data-mode="exact" title="Rendered by the server, exactly as it will be uploaded">Final render</button>
+        </div>
+      </div>
+      <div class="setup" id="setup" style="display:none">
+        <b>Not connected to Silo yet.</b> You can design on the sample posters now. <a href="#" data-goto="settings">Add your Silo and other services</a> to preview your own library and start applying overlays.
+      </div>
+      <div class="canvas-wrap" id="canvasWrap">
+        <div class="poster" id="poster">
+          <img id="posterImg" alt="">
+          <img id="exactImg" alt="" class="exact">
+          <svg id="svg" viewBox="0 0 1000 1500" preserveAspectRatio="none"></svg>
+          <svg id="ui" viewBox="0 0 1000 1500" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
+      <div class="preview-data" id="previewData"></div>
+      <div class="stage-foot">
+        <span id="stageHint">Drag to move · handles resize · top handle rotates (Shift snaps) · arrows nudge · Ctrl Z undo</span>
+        <span class="spacer"></span>
+        <span class="mono" id="cursorPos"></span>
+      </div>
+    </div>
+
+    <aside class="side">
+      <div class="side-tabs">
+        <button data-side="rules" class="on">Rules</button>
+        <button data-side="design">Design</button>
+      </div>
+      <div class="panel rules-panel" id="rulesPanel"></div>
+      <div class="design-panel" id="designPanel">
+      <div class="panel layers-panel">
+        <div class="panel-head">
+          <span>Layers</span>
+          <div class="head-tools">
+            <div class="menu-wrap">
+              <button class="tool" id="addBtn" title="Add layer">Add</button>
+              <div class="menu" id="addMenu">
+                <button data-add="text"><i class="g g-text"></i>Text</button>
+                <button data-add="rect"><i class="g g-rect"></i>Rectangle</button>
+                <button data-add="pill"><i class="g g-pill"></i>Pill</button>
+                <button data-add="ellipse"><i class="g g-ellipse"></i>Circle</button>
+                <button data-add="ribbon"><i class="g g-ribbon"></i>Corner ribbon</button>
+                <button data-add="band"><i class="g g-band"></i>Full-width band</button>
+                <button data-add="gradient"><i class="g g-gradient"></i>Fade</button>
+                <button data-add="image"><i class="g g-image"></i>Image…</button>
+              </div>
+            </div>
+            <div class="menu-wrap">
+              <button class="tool" id="copyBtn" title="Copy another status's design">Copy from</button>
+              <div class="menu right" id="copyMenu"></div>
+            </div>
+          </div>
+        </div>
+        <ul class="layers" id="layers"></ul>
+        <div class="layer-tools">
+          <button class="tool" data-act="up" title="Bring forward">Forward</button>
+          <button class="tool" data-act="down" title="Send backward">Back</button>
+          <button class="tool" data-act="dup" title="Duplicate (Ctrl D)">Duplicate</button>
+          <button class="tool danger" data-act="del" title="Delete (Del)">Delete</button>
+        </div>
+      </div>
+      <div class="panel inspector" id="inspector"></div>
+      </div>
+    </aside>
+  </section>
+
+  <!-- LIBRARY -->
+  <section class="view library" id="view-library">
+    <div class="page-bar">
+      <div>
+        <h1>Library</h1>
+        <p class="sub" id="libSub">What each title would show today.</p>
+      </div>
+      <div class="spacer"></div>
+      <input type="search" id="libSearch" placeholder="Filter titles">
+      <select id="libFilter">
+        <option value="active">With an overlay</option>
+        <option value="all">Everything</option>
+        <option value="movie">Films</option>
+        <option value="series">Shows</option>
+        <option value="nodata">No outside data</option>
+      </select>
+      <button class="btn ghost" id="libRefresh">Refresh</button>
+      <button class="btn ghost" id="dryBtn">Dry run</button>
+      <button class="btn" id="runBtn">Apply to Silo</button>
+    </div>
+    <div class="lib-body">
+      <table class="table" id="libTable">
+        <thead><tr><th></th><th>Title</th><th>Overlays today</th><th>Data from</th><th>On Silo</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <aside class="lib-preview" id="libPreview"><div class="empty-note">Pick a row to preview its poster.</div></aside>
+    </div>
+  </section>
+
+  <!-- ACTIVITY -->
+  <section class="view activity" id="view-activity">
+    <div class="page-bar">
+      <div><h1>Activity</h1><p class="sub" id="actSub">No runs yet since the container started.</p></div>
+      <div class="spacer"></div>
+      <button class="btn ghost danger" id="restoreBtn">Restore all original posters</button>
+    </div>
+    <div class="progress" id="progress" style="display:none"><span></span></div>
+    <div class="counts" id="counts"></div>
+    <pre class="log" id="log"></pre>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="view settings" id="view-settings">
+    <div class="page-bar"><div><h1>Settings</h1><p class="sub">Saved to <span class="mono">/data/config.json</span>.</p></div></div>
+    <div class="settings-grid" id="settings"></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
