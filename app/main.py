@@ -112,7 +112,7 @@ def meta():
                    for src, group in FIELDS.items() for (k, lab, t, kind, _) in group],
         "types": TYPES, "samples": SAMPLES, "ops": OPS, "sources": SOURCES,
         "formatters": [
-            ["when", "today · tomorrow · in 5 days · 3 days ago"], ["date", "WED 23 DEC"], ["date_long", "23 DECEMBER"],
+            ["when", "today · tomorrow · in 5 days · 3 days ago"], ["recent", "today · yesterday · this week · this month"], ["date", "WED 23 DEC"], ["date_long", "23 DECEMBER"],
             ["month", "MARCH 2027"], ["weekday", "WED"], ["plural:person:people", "person or people, by the number"],
             ["ordinal", "1st, 2nd, 3rd"], ["default:text", "use text when empty"], ["join: / ", "join a list"],
         ],

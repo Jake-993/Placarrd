@@ -20,7 +20,7 @@ for _ in range(600):
                     "value2": random.choice(["", "5", "x"])}, {"a": random.choice(vals)} if random.random() > .1 else {}))
 for _ in range(300):
     key = random.choice(list(TYPES))
-    fmt = random.choice(["", "|when", "|date", "|month", "|plural:person:people", "|ordinal", "|default:none", "|join:/", "|weekday"])
+    fmt = random.choice(["", "|when", "|recent", "|date", "|month", "|plural:person:people", "|ordinal", "|default:none", "|join:/", "|weekday"])
     fills.append((f"x {{{key}{fmt}}} y", {key: random.choice(vals)} if random.random() > .2 else {}))
 
 today = date.today()
