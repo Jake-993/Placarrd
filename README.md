@@ -49,6 +49,8 @@ Formatters: `when`, `date`, `date_long`, `month`, `weekday`, `plural:one:many`, 
 
 The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it draws the overlay together with the ones ticked under **Shows with**, so you can line them up. With **Auto-switch poster** on, picking an overlay in the list jumps the preview to a title that gets it; switch it off to keep the current poster while you go through your overlays. **Final render** shows the exact image that will be uploaded.
 
+To reuse parts of one overlay, use **Copy to** on a layer (or on all of them) or on a rule. It adds a copy to another overlay with the same size, style and position, or starts a new overlay with it. The **New** menu can also start an overlay from the current one's design only, its rules only, or both.
+
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
 
 **Sharing designs.** **Share → Export** saves one overlay, or all of them, as a `.placarrd.json` file with its images inside. **Share → Import** adds overlays from someone else's file. Imported files are cleaned before use, so a shared file can't run code in your browser.

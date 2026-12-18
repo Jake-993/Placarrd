@@ -23,7 +23,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.responses import Response
@@ -411,6 +411,52 @@ def create_overlay(body: OverlayIn, position: Literal["top", "bottom"] = Query("
     ov["layers"] = [{**l, "id": l.get("id") or uuid.uuid4().hex[:8]} for l in ov["layers"]]
     saved = _save_overlays(cfg, [ov] + cfg["overlays"] if position == "top" else cfg["overlays"] + [ov])
     return next(o for o in saved if o["id"] == ov["id"])
+
+
+class CopyParts(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"to": None, "layers": ["l1"]}, {"to": "a1b2c3d4", "rules": "all"}]})
+    to: Optional[str] = Field(None, description="The overlay to add them to. Leave out for a new overlay, placed just below this one in its slot")
+    layers: Union[Literal["all"], list[str], None] = Field(None, description="`all`, or layer ids. Copies keep their size, style and position")
+    rules: Union[Literal["all"], list[int], None] = Field(None, description="`all`, or rule positions from 0. A new overlay also takes this one's match and applies settings")
+
+
+@overlays.post("/{overlay_id}/copy", response_model=Overlay, summary="Copy layers or rules to another overlay, or into a new one",
+               responses={404: {"model": Error}, 400: {"model": Error}})
+def copy_parts(overlay_id: str, body: CopyParts):
+    """Returns the overlay they went to. Nothing else changes on either overlay."""
+    cfg = store.load_config()
+    i, src = _find_overlay(cfg, overlay_id)
+    if body.layers is None and body.rules is None:
+        raise HTTPException(400, "Say what to copy: layers, rules or both")
+    pick_l = src["layers"] if body.layers in (None, "all") else [l for l in src["layers"] if l.get("id") in body.layers]
+    if body.layers is None:
+        pick_l = []
+    elif isinstance(body.layers, list) and len(pick_l) != len(set(body.layers)):
+        raise HTTPException(404, "No layer with one of those ids on this overlay")
+    conds = src.get("conditions") or []
+    if body.rules is None:
+        pick_r = []
+    elif body.rules == "all":
+        pick_r = list(conds)
+    else:
+        if any(not 0 <= n < len(conds) for n in body.rules):
+            raise HTTPException(404, "No rule at one of those positions on this overlay")
+        pick_r = [conds[n] for n in body.rules]
+    layers = [{**json.loads(json.dumps(l)), "id": uuid.uuid4().hex[:8]} for l in pick_l]
+    rules = json.loads(json.dumps(pick_r))
+    if body.to:
+        _, to = _find_overlay(cfg, body.to)
+        to["layers"] = to["layers"] + layers
+        to["conditions"] = [c for c in to.get("conditions") or [] if c.get("field")] + rules
+        tid = to["id"]
+    else:
+        tid = uuid.uuid4().hex[:8]
+        new = {"id": tid, "name": f"{src['name']} copy", "enabled": True, "slot": src.get("slot") or "Main",
+               "applies": src.get("applies", "both") if rules else "both", "match": src.get("match", "all") if rules else "all",
+               "conditions": rules, "layers": layers, "sample": {}}
+        cfg["overlays"].insert(i + 1, new)
+    saved = _save_overlays(cfg, cfg["overlays"])
+    return next(o for o in saved if o["id"] == tid)
 
 
 @overlays.put("/order", response_model=list[Overlay], summary="Reorder overlays")

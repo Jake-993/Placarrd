@@ -296,6 +296,20 @@ def test_backup_round_trip(env):
     assert base64.b64decode(bk["images"]["logo.png"])[:4] == b"\x89PNG"
 
 
+def test_copy_layers_and_rules(env):
+    _, c = env
+    got = c.post("/api/v1/overlays/base/copy", json={"layers": ["l2"]}).json()
+    ids = [o["id"] for o in c.get("/api/v1/overlays").json()]
+    assert ids == ["req", "base", got["id"]] and got["name"] == "Base copy" and got["slot"] == "Main"
+    assert got["layers"][0]["fill"] == "#ff0000" and got["layers"][0]["id"] != "l2" and got["conditions"] == []
+    to = c.post("/api/v1/overlays/req/copy", json={"to": "base", "rules": [0], "layers": "all"}).json()
+    assert to["id"] == "base" and len(to["conditions"]) == 2 and len(to["layers"]) == 2
+    assert to["conditions"][1]["field"] == "api.labels"
+    assert c.post("/api/v1/overlays/req/copy", json={}).status_code == 400
+    assert c.post("/api/v1/overlays/req/copy", json={"rules": [5]}).status_code == 404
+    assert c.post("/api/v1/overlays/req/copy", json={"layers": ["nope"]}).status_code == 404
+    assert c.post("/api/v1/overlays/req/copy", json={"to": "nope", "rules": "all"}).status_code == 404
+
 def test_overlay_preview_with_others(env, monkeypatch):
     _, c = env
     drawn = []

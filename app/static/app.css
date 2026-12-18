@@ -430,6 +430,17 @@ details.missing li:hover .block-btn, details.missing li .block-btn:focus-visible
 .sub-rows { margin: 6px 0 10px 8px; padding-left: 14px; border-left: 2px solid var(--line2); display: grid; gap: 2px; }
 .sub-rows .row:first-child { margin-top: 4px; }
 
+/* Copy to: layers and rules into another overlay, or a new one */
+.copy-to .menu { max-height: 320px; overflow-y: auto; min-width: 220px; }
+.copy-to .menu button .mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.copy-to .menu button .ms { color: var(--dim); font-size: 11px; }
+.layer-tools .copy-to { margin-left: auto; }
+.copy-to > .tool { white-space: nowrap; }
+.cond-tools { position: absolute; top: 2px; right: 2px; display: flex; gap: 2px; }
+.cond .cond-tools .x { position: static; }
+.cond-tools .tool { font-size: 11px; padding: 2px 6px; }
+.rules-copy { margin-top: 8px; display: flex; justify-content: flex-end; }
+
 /* "Shows with" in an overlay's rules: a button and a list of overlays to tick */
 .sw-row { align-items: flex-start; position: relative; }
 .stackpick.sw-wrap { flex: 1; min-width: 0; position: static; }
