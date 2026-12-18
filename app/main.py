@@ -99,12 +99,15 @@ def _validate(cfg) -> dict:
         ov.setdefault("name", "Overlay")
         ov.setdefault("enabled", True)
         ov.setdefault("slot", "Main")
+        ov["show_with"] = [x for x in ov.get("show_with") or [] if isinstance(x, str) and x != ov["id"]]
         ov["applies"] = ov.get("applies") if ov.get("applies") in ("movie", "series", "both") else "both"
         ov["match"] = "any" if ov.get("match") == "any" else "all"
         ov["conditions"] = [c for c in ov.get("conditions") or [] if isinstance(c, dict)]
         ov["layers"] = [l for l in ov["layers"] if isinstance(l, dict)]
         if not isinstance(ov.get("sample"), dict):
             ov["sample"] = {}
+    for ov in ovs:  # pairs with deleted overlays go
+        ov["show_with"] = [x for x in dict.fromkeys(ov["show_with"]) if x in seen]
     cols = cfg.get("collections", [])
     if not isinstance(cols, list):
         raise HTTPException(400, "“collections” must be a list")
