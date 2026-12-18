@@ -53,6 +53,14 @@ class Silo:
         items = r.json().get("items") or []
         return items[0].get("poster_url") if items else None
 
+    def get_item(self, content_id: str) -> dict | None:
+        """One catalog item by its Silo id (None if it's gone)."""
+        r = self.s.get(self._abs("/api/v2/admin/catalog/items"), params={"content_ids": content_id, "limit": 1}, timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo catalog: HTTP {r.status_code} {r.text[:200]}")
+        items = [i for i in r.json().get("items") or [] if str(i.get("content_id")) == str(content_id)]
+        return items[0] if items else None
+
     def download_poster(self, content_id: str, path: str) -> bytes:
         try:
             return self.download(path)

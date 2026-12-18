@@ -58,6 +58,7 @@ def default_config() -> dict:
         "sources": src,
         "timezone": os.environ.get("TZ", "UTC"),
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
+        "webhooks": {"enabled": True, "token": ""},  # Sonarr/Radarr → Connect → Webhook; token made on first start
         "overlays": default_overlays(),
         "setup_done": False,
         "overlays_chosen": False,
@@ -101,6 +102,8 @@ def save_config(new: dict) -> dict:
         for section, old in pairs:
             if section.get("api_key") == SECRET_MASK:
                 section["api_key"] = old.get("api_key", "")
+        if isinstance(new.get("webhooks"), dict):
+            new["webhooks"]["token"] = cur["webhooks"].get("token", "")  # only "New address" changes it
         if cur.get("schedule", {}).get("armed") and isinstance(new.get("schedule"), dict):
             new["schedule"]["armed"] = True  # a stale copy from the editor can't switch this back off
         _add_coming_soon(new)
