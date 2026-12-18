@@ -168,6 +168,7 @@ function sortOptions(col) {
 }
 async function loadSiloLibraries() {
   if (C.libs || C.libErr) return;
+  if (!S.cfg.silo?.url) { C.libErr = "Silo isn't set up yet"; return; }  // don't ask the server for what it can't have
   try { C.libs = await api("/api/silo/libraries"); } catch (e) { C.libErr = e.message; }
   if (S.view === "collections") { drawColEditor(); if (C.tab === "rows") drawRowsTab(); }
 }
