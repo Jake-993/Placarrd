@@ -92,7 +92,7 @@ FIELDS = {
     "placeholders": [
         ("placeholder.active", "Is a coming-soon placeholder", "bool", "both", True),
         ("placeholder.release_in", "Days until it comes out", "days_in", "both", 12),
-        ("placeholder.release_label", "How it comes out (In cinemas, On digital, On disc, Premieres)", "text", "both", "On digital"),
+        ("placeholder.release_label", "How it comes out (On digital, In cinemas, Premieres)", "text", "both", "On digital"),
     ],
 }
 TYPES = {k: t for group in FIELDS.values() for (k, _, t, _, _) in group}
@@ -126,6 +126,7 @@ SOURCES = [
                   ("movies_dir", "Movies placeholder folder", "text", "/placeholders/movies"),
                   ("tv_dir", "Shows placeholder folder", "text", "/placeholders/tv"),
                   ("days_ahead", "Days ahead", "number", 90),
+                  ("include_cinema", "Movies: also count cinema release dates (normally digital only)", "bool", False),
                   ("include_released", "Also titles already out but not downloaded yet", "bool", False),
                   ("trailers", "Use the real trailer when it can be downloaded (YouTube)", "bool", False)]},
 ]
