@@ -27,20 +27,33 @@ SHOWS = [
  ("Halfway House", ((36,20,10),(240,150,60)), [(2,1,D(1))], "continuing"),
 ]
 
+# Public-domain films, so screenshots can show real posters (tests/fixtures/posters, see CREDITS.md there).
 MOVIES = [
- ("Saltmarsh", ((20,26,30),(200,170,120))),
- ("The Long Night Shift", ((12,10,24),(150,110,230))),
- ("Orchard", ((30,22,10),(230,160,70))),
- ("Fault Lines", ((28,12,12),(220,80,60))),
- ("Weathervane", ((14,22,26),(120,190,200))),
- ("Common Ground", ((18,24,14),(170,200,120))),
+ ("The General", ((20,26,30),(200,170,120))),
+ ("Safety Last!", ((12,10,24),(150,110,230))),
+ ("The Cabinet of Dr. Caligari", ((30,22,10),(230,160,70))),
+ ("His Girl Friday", ((28,12,12),(220,80,60))),
+ ("Charade", ((14,22,26),(120,190,200))),
+ ("Plan 9 from Outer Space", ((18,24,14),(170,200,120))),
 ]
+MOVIE_INFO = {  # title: (year, original language, poster file)
+ "The General": (1926, "en", "the-general"), "Safety Last!": (1923, "en", "safety-last"),
+ "The Cabinet of Dr. Caligari": (1920, "de", "caligari"), "His Girl Friday": (1940, "en", "his-girl-friday"),
+ "Charade": (1963, "en", "charade"), "Plan 9 from Outer Space": (1957, "en", "plan-9"),
+}
+# On the mock Trakt list but not in the library: Radarr's lookup knows them
+LOOKUP = {7001: ("Detour", 1945, "detour"), 7002: ("Carnival of Souls", 1962, "carnival-of-souls"),
+          7003: ("Night of the Living Dead", 1968, "night-of-the-living-dead"), 7100: ("Nosferatu", 1922, "nosferatu")}
+PD = Path(__file__).resolve().parent / "fixtures" / "posters"
 
 from functools import lru_cache
 
 @lru_cache(maxsize=64)
 def poster(i):
     title, (bg, fg), *_ = (SHOWS + MOVIES)[i]
+    art = PD / f"{MOVIE_INFO.get(title, (0, '', ''))[2]}.jpg"
+    if i >= len(SHOWS) and art.is_file():
+        b = io.BytesIO(); Image.open(art).convert("RGB").resize((1000, 1500), Image.LANCZOS).save(b, "JPEG", quality=90); return b.getvalue()
     rnd = random.Random(i)
     img = Image.new("RGB", (1000, 1500), bg)
     d = ImageDraw.Draw(img)
@@ -91,12 +104,12 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
         both = items(request, "series", 100000).get("items", []) + items(request, "movie", 100000).get("items", [])
         return {"items": [i for i in both if i["content_id"] == content_ids], "page": {"has_more": False}}
     if type == "movie":
-        rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": 2021 + i % 5,
+        rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": MOVIE_INFO.get(m[0], (2021 + i % 5,))[0],
                  "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?sig=x",
                  "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6]), "library_ids": ["films"],
                  "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6],
                  "rating_rt_critic": [62, 94, 48, 88, 79, 31][i % 6], "versions": [VERSIONS[i % len(VERSIONS)]],
-                 "original_language": ["en", "fr", "en", "ko", "en", "es"][i % 6]} for i, m in enumerate(MOVIES)]
+                 "original_language": MOVIE_INFO.get(m[0], (0, ["en", "fr", "en", "ko", "en", "es"][i % 6]))[1]} for i, m in enumerate(MOVIES)]
     elif type == "episode":  # two episodes per show, quality from the same rotation as movies
         rows = [{"content_id": f"e{i:05d}{e}", "type": "episode", "series_id": f"c{i:05d}", "season_number": 1,
                  "episode_number": e, "versions": [VERSIONS[(i + 1) % len(VERSIONS)]]} for i, _ in enumerate(SHOWS) for e in (1, 2)]
@@ -361,13 +374,20 @@ def calendar():
 
 # ---- Radarr/Sonarr lookups and adds, for list collections' missing titles
 ADDED = []
-LOOKUP = {7001: "Harbour Lights", 7002: "The Glass Road", 7003: "Kestrel", 7100: "Small Hours"}
+
+@app.get("/pd/{name}.jpg")
+def pd_poster(name: str):
+    f = PD / f"{name}.jpg"
+    return Response(f.read_bytes(), media_type="image/jpeg") if f.is_file() and "/" not in name else Response(status_code=404)
 
 @app.get("/radarr/api/v3/movie/lookup/tmdb")
-def r_lookup_tmdb(tmdbId: int):
+def r_lookup_tmdb(tmdbId: int, request: Request):
     m = next((m for m in movies() if m.get("tmdbId") == tmdbId), None)
     if m: return {**m}
-    return {"title": LOOKUP.get(tmdbId, f"Movie {tmdbId}"), "year": 2025, "tmdbId": tmdbId, "images": []}
+    title, year, art = LOOKUP.get(tmdbId, (f"Movie {tmdbId}", 2025, ""))
+    base = str(request.base_url).rstrip("/")
+    return {"title": title, "year": year, "tmdbId": tmdbId, "digitalRelease": D(-400),
+            "images": [{"coverType": "poster", "remoteUrl": f"{base}/pd/{art}.jpg"}] if art and (PD / f"{art}.jpg").is_file() else []}
 
 @app.get("/radarr/api/v3/movie/lookup/imdb")
 def r_lookup_imdb(imdbId: str): return Response(status_code=404)
@@ -418,13 +438,16 @@ def episodes(seriesId: int):
 
 # ---- list sources (base addresses point here in tests: trakt base_url, seerr url)
 def _tmovie(i, tmdb=None):
-    return {"title": MOVIES[i][0] if i < len(MOVIES) else f"Elsewhere {i}", "year": 2021 + i % 5, "ids": {"tmdb": tmdb or 5000 + i},
-            "language": ["en", "fr", "en", "ko", "en", "es"][i % 6]}
+    if i < len(MOVIES):
+        year, lang, _ = MOVIE_INFO.get(MOVIES[i][0], (2021 + i % 5, "en", ""))
+        return {"title": MOVIES[i][0], "year": year, "ids": {"tmdb": tmdb or 5000 + i}, "language": lang}
+    title, year, _ = LOOKUP.get(tmdb, (f"Elsewhere {i}", 2021 + i % 5, ""))
+    return {"title": title, "year": year, "ids": {"tmdb": tmdb or 5000 + i}, "language": "en"}
 
 @app.get("/trakt/movies/{chart}")
 def trakt_movies(chart: str, page: int = 1):
     if page > 1: return []
-    picks = [(2, None), (90, 7001), (0, None), (91, 7002), (4, None), (92, 7003), (5, None)]
+    picks = [(2, None), (90, 7001), (0, None), (1, None), (3, None)]
     return [{"watchers": 50 - k, "movie": _tmovie(i, t)} for k, (i, t) in enumerate(picks)]
 
 @app.get("/trakt/shows/{chart}")

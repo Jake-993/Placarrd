@@ -401,9 +401,7 @@ details.missing li:hover .block-btn, details.missing li .block-btn:focus-visible
 .col-wiz .row { margin-bottom: 8px; }
 .label-eg { display: flex; gap: 14px; align-items: center; margin: 4px 0 12px; }
 .label-eg p { margin: 0; }
-.ph-poster.eg { width: 84px; flex: none; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px 8px 30px;
-  box-sizing: border-box; background: linear-gradient(160deg, #3a3550, #1b1a22); }
-.ph-poster.eg b { font-size: 10.5px; color: #cfc9e6; font-weight: 600; line-height: 1.25; }
+.ph-poster.eg { width: 96px; flex: none; }
 .seg-wrap { flex-wrap: wrap; }
 
 /* Collection editor: numbered questions, each answer opens the next */
