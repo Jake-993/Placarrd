@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
-from . import collections, collections_api, engine, placeholders, store, webhooks
+from . import collections, collections_api, engine, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -39,7 +39,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Placarrd", docs_url=None, redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="Placarrd", version=version.VERSION, docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -115,7 +115,7 @@ def _validate(cfg) -> dict:
             raise HTTPException(400, f"Collection {i + 1} has a duplicate id")
         ids.add(c["id"])
     cfg["collections"] = [collections.normalise(c) for c in cols]
-    for key in ("silo", "sources", "schedule", "webhooks"):
+    for key in ("silo", "sources", "schedule", "webhooks", "updates"):
         if key in cfg and not isinstance(cfg[key], dict):
             raise HTTPException(400, f"“{key}” must be an object")
     return cfg
@@ -145,6 +145,18 @@ def meta():
             ["ordinal", "1st, 2nd, 3rd"], ["default:text", "use text when empty"], ["join: / ", "join a list"],
         ],
     }
+
+
+@app.get("/api/version")
+def get_version():
+    """The running version, the commit it was built from, and its channel (release, main or dev)."""
+    return version.info()
+
+
+@app.get("/api/updates")
+def get_updates(force: bool = False):
+    """Ask GitHub whether there's a newer Placarrd. Cached for 6 hours; force=true checks now."""
+    return updates.check(force)
 
 
 @app.get("/api/presets")

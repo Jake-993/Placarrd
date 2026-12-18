@@ -11,6 +11,14 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY fonts ./fonts
 
+# what this image was built from, for Settings → Updates (set by the GitHub workflow)
+ARG PLACARRD_COMMIT=""
+ARG PLACARRD_BUILT=""
+ARG PLACARRD_CHANNEL=""
+ENV PLACARRD_COMMIT=$PLACARRD_COMMIT \
+    PLACARRD_BUILT=$PLACARRD_BUILT \
+    PLACARRD_CHANNEL=$PLACARRD_CHANNEL
+
 ENV PLACARRD_DATA=/data \
     PYTHONUNBUFFERED=1 \
     TZ=UTC
