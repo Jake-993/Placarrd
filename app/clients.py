@@ -183,8 +183,16 @@ class Silo:
                 break
         return out
 
-    def add_member(self, cid: str, item_id: str) -> None:
-        self._call("PUT", f"/api/v2/admin/collections/{cid}/items/{item_id}", json={})
+    def add_member(self, cid: str, item_id: str, position: int = 0) -> None:
+        self._call("PUT", f"/api/v2/admin/collections/{cid}/items/{item_id}", json={"position": int(position)})
+
+    def set_collection_poster(self, cid: str, jpeg: bytes) -> None:
+        self._call("PUT", f"/api/v2/admin/collections/{cid}/poster", timeout=60,
+                   files={"image": ("poster.jpg", jpeg, "image/jpeg")})
+
+    def clear_collection_poster(self, cid: str) -> None:
+        """Back to Silo's own poster (its collage of the titles)."""
+        self._call("DELETE", f"/api/v2/admin/collections/{cid}/image", params={"type": "poster"}, ok404=True)
 
     def remove_member(self, cid: str, item_id: str) -> None:
         self._call("DELETE", f"/api/v2/admin/collections/{cid}/items/{item_id}", ok404=True)

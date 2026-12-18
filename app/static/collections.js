@@ -308,6 +308,7 @@ function drawColEditor() {
     h("div", { style: "margin-top:10px;display:grid;gap:8px" },
       tick(col, "show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo, unless a row shows it."),
       col.kind === "rules" || readByUs(col) ? tick(col, "hide_empty", "Hide it while nothing matches") : null)));
+  box.append(posterSection(col));
   if (readByUs(col)) box.append(missingSection(col, tick));
   if (perUser(col)) box.append(sec("Rows", h("p", { class: "helptext" }, "Collections made for each person show on the library's Collections tab. They don't get rows of their own.")));
   else box.append(sec("Rows",
@@ -319,6 +320,43 @@ function drawColEditor() {
     anyRow ? h("div", { class: "row" }, h("label", {}, "Show"), colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles in the row")) : null,
     h("p", { class: "helptext" }, anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
   box.append(sec("When it shows", windowEditor(col)));
+}
+/* ---- the collection's poster on Silo: generated, uploaded, or Silo's own */
+function posterSection(col) {
+  col.poster ||= "auto";
+  const name = (col.name || "Collection").replace("{user}", "Someone");
+  const bust = C.posterBust?.[col.id] || "";
+  const src = col.poster === "custom"
+    ? (C.posterHas?.[col.id] ? `/api/collections/${encodeURIComponent(col.id)}/poster?kind=custom&v=${bust}` : null)
+    : col.poster === "auto" ? `/api/collections/${encodeURIComponent(col.id)}/poster?kind=auto&name=${encodeURIComponent(name)}` : null;
+  const file = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp", style: "display:none", onchange: async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append("image", f);
+    const r = await fetch(`/api/collections/${encodeURIComponent(col.id)}/poster`, { method: "PUT", body: fd });
+    if (!r.ok) { let m = `HTTP ${r.status}`; try { m = (await r.json()).detail || m; } catch {} toast(m, true); return; }
+    (C.posterHas ||= {})[col.id] = true; (C.posterBust ||= {})[col.id] = Date.now();
+    col.poster = "custom"; markDirty(); drawColEditor(); toast("Poster uploaded. It goes to Silo at the next sync.");
+  } });
+  if (col.poster === "custom" && C.posterHas?.[col.id] === undefined) {
+    (C.posterHas ||= {})[col.id] = null;
+    api(`/api/collections/${encodeURIComponent(col.id)}/poster/info`)
+      .then((r) => { C.posterHas[col.id] = r.uploaded; drawColEditor(); }).catch(() => {});
+  }
+  const img = src ? h("img", { class: "col-poster", src, alt: "" }) : h("div", { class: "col-poster empty" },
+    col.poster === "custom" ? "No poster uploaded yet" : "Silo makes one from the titles");
+  const help = col.poster === "auto" ? "A Placarrd poster with the collection's name, in a colour picked from the name. It follows renames."
+    : col.poster === "custom" ? "Your image, cropped to 2:3. JPEG, PNG or WebP up to 10 MB."
+    : "Silo's own poster, made from the titles in it.";
+  return sec("Poster",
+    h("div", { class: "row" }, h("label", {}, "Poster"), colSeg(col, "poster", [["auto", "Placarrd"], ["custom", "Your own"], ["silo", "Silo's"]])),
+    h("div", { class: "poster-pick" }, img, h("div", {},
+      h("p", { class: "helptext", style: "margin-top:0" }, help + (perUser(col) ? " Each person's collection gets its own name on it." : "")),
+      col.poster === "custom" ? h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
+        h("button", { class: "tool", onclick: () => file.click() }, C.posterHas?.[col.id] ? "Replace image" : "Upload image"),
+        C.posterHas?.[col.id] ? h("button", { class: "tool", onclick: async () => {
+          await api(`/api/collections/${encodeURIComponent(col.id)}/poster`, { method: "DELETE" });
+          C.posterHas[col.id] = false; drawColEditor();
+        } }, "Remove") : null, file) : null)));
 }
 /* ---- original language: picked languages as chips, a search box to add more */
 function languagePicker(col, provider) {
