@@ -72,12 +72,18 @@ with sync_playwright() as p:
     expect(view() == "view-activity", "/activity opens Activity")
     pg.goto(f"{B}/settings/sonarr"); settle(1500)
     expect(view() == "view-settings" and pg.locator("[data-sec=sonarr].flash").count() == 1, "/settings/sonarr opens Settings at Sonarr")
-    top = pg.evaluate("document.querySelector('[data-sec=sonarr]').getBoundingClientRect().top")
-    expect(top < 200, f"Sonarr section scrolled into view (top {top:.0f})")
-    pg.click("[data-sec=schedule] input >> nth=0"); settle(200)
-    expect(path() == "/settings/schedule", f"working in a section puts it in the address ({path()})")
+    expect(pg.locator(".set-link.on").inner_text().strip() == "Sonarr", "the sidebar marks the open page")
+    pg.click(".set-link[data-page=schedule]"); settle(300)
+    expect(path() == "/settings/schedule" and pg.locator("[data-sec=schedule]").count() == 1, f"a sidebar page has its own address ({path()})")
+    pg.reload(); settle(1500)
+    expect(pg.locator("[data-sec=schedule]").count() == 1, "refresh stays on the settings page")
+    pg.go_back(); settle(300)
+    expect(path() == "/settings/sonarr", f"Back returns to the previous settings page ({path()})")
+    pg.goto(f"{B}/settings/nope"); settle(1200)
+    expect(path() == "/settings/general", f"an unknown settings page falls back to General ({path()})")
+    pg.goto(f"{B}/library"); settle(800)
     pg.click(".tabs button[data-view=settings]"); settle(300)
-    expect(path() == "/settings", "Settings tab → /settings")
+    expect(path().startswith("/settings/"), f"Settings tab → a settings page ({path()})")
 
     # collections
     pg.click(".tabs button[data-view=collections]"); settle()
@@ -100,7 +106,7 @@ with sync_playwright() as p:
     expect(view() == "view-activity" and pg.evaluate("window.__alive") == 1, "in-app links switch page without a reload")
 
     # setup wizard
-    pg.goto(f"{B}/settings"); settle(1500)
+    pg.goto(f"{B}/settings/general"); settle(1500)
     pg.click("text=Run the setup wizard again"); settle(800)
     expect(path() == "/setup/welcome", f"wizard has an address ({path()})")
     pg.click("text=Get started"); settle(500)
