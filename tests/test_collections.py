@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 
+import re
+
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -43,16 +45,39 @@ class FakeSilo:
     def admin_collections(self):
         return [dict(c, item_count=len(self.members.get(c["id"], []))) for c in self.cols.values()]
 
+    @staticmethod
+    def _as_silo(body):
+        """As real Silo: management fields only stick for its own managed modes, slugs default to the title."""
+        body = dict(body)
+        if body.get("management_mode") not in ("section", "template_bundle"):
+            body.pop("management_source", None)
+            body.pop("management_key", None)
+        return body
+
+    def _slug(self, want):
+        taken = {c.get("slug") for c in self.cols.values()}
+        slug, n = want, 1
+        while slug in taken:
+            n += 1
+            slug = f"{want}-{n}"
+        return slug
+
     def create_collection(self, body):
+        if any(c["title"].casefold() == body["title"].casefold() for c in self.cols.values()):
+            e = ApiError("Silo POST /api/v2/admin/collections: HTTP 422 Another collection in Movies already has this name")
+            e.status = 422
+            raise e
         self.n += 1
         cid = f"s{self.n}"
+        body = self._as_silo(body)
+        body["slug"] = self._slug(body.get("slug") or re.sub(r"[^a-z0-9]+", "-", body["title"].lower()).strip("-"))
         self.cols[cid] = {"id": cid, **body}
         self.members[cid] = []
         self.calls.append(("create", body["title"]))
         return self.cols[cid]
 
     def update_collection(self, cid, body):
-        self.cols[cid].update(body)
+        self.cols[cid].update(self._as_silo(body))
         self.calls.append(("update", cid, tuple(sorted(body))))
         return self.cols[cid]
 
@@ -115,7 +140,7 @@ class FakeSilo:
         return [x for x in self._secs().values() if x["config"]["library_collection_id"] == cid]
 
     def import_collection(self, kind, body):
-        col = self.create_collection(body)
+        col = self.create_collection({k: v for k, v in body.items() if k != "slug"})
         col.update(kind=kind, item_count=12, visibility="visible")
         return col
 
@@ -151,7 +176,7 @@ def test_create_then_keep_in_step():
     counts, _ = run(silo, [most_watched()])
     assert counts["created"] == 1
     (sid, col), = silo.cols.items()
-    assert col["management_source"] == "placarrd" and col["management_key"] == "mw"
+    assert col["slug"] == "placarrd-mw"
     assert silo.members[sid] == ["b", "d", "a"]
     assert sorted(col["library_ids"]) == ["films", "tv"]
     assert collections.load_state()["mw"]["count"] == 3
@@ -213,7 +238,7 @@ def test_list_collections_are_imported_once_and_reimported_on_change():
     trending = {"id": "tr", "name": "Trending", "kind": "list", "list": {"provider": "tmdb", "preset": "trending"}}
     run(silo, [trending])
     (sid, col), = silo.cols.items()
-    assert col["kind"] == "tmdb" and col["preset"] == "trending" and col["management_key"] == "tr"
+    assert col["kind"] == "tmdb" and col["preset"] == "trending" and col["slug"] == "placarrd-tr"
     run(silo, [{**trending, "name": "Trending now"}])
     assert list(silo.cols) == [sid] and silo.cols[sid]["title"] == "Trending now"
     run(silo, [{**trending, "list": {"provider": "tmdb", "preset": "popular", "media_type": "movie"}}])
@@ -404,3 +429,43 @@ def test_poster_endpoints():
     assert c.get("/api/collections/new1/poster/info").json()["uploaded"] is True
     c.delete("/api/collections/new1/poster")
     assert c.get("/api/collections/new1/poster?kind=custom").status_code == 404
+
+
+def test_collections_are_found_again_by_their_marker_not_recreated():
+    silo = FakeSilo()
+    run(silo, [most_watched()])
+    run(silo, [most_watched(name="Renamed")])
+    assert len(silo.cols) == 1 and next(iter(silo.cols.values()))["title"] == "Renamed"
+
+
+def test_a_collection_made_before_the_marker_is_recognised_by_its_noted_id():
+    silo = FakeSilo()
+    silo.cols["old"] = {"id": "old", "title": "Most watched", "slug": "most-watched"}
+    silo.members["old"] = []
+    collections.save_state({"mw": {"silo_id": "old"}})
+    run(silo, [most_watched()])
+    assert list(silo.cols) == ["old"] and silo.cols["old"]["slug"] == "placarrd-mw"
+
+
+def test_a_same_name_collection_is_reported_not_taken_over_until_asked():
+    silo = FakeSilo()
+    silo.cols["theirs"] = {"id": "theirs", "title": "Most watched", "slug": "most-watched", "item_count": 0}
+    silo.members["theirs"] = ["x1"]
+    counts, log = run(silo, [most_watched()])
+    st = collections.load_state()["mw"]
+    assert counts["failed"] == 1 and st["conflict"]["silo_id"] == "theirs" and "already has a collection" in st["error"]
+    assert silo.members["theirs"] == ["x1"] and "slug" not in [k for c in silo.calls if c[0] == "update" for k in c[2]]
+    counts, log = run(silo, [most_watched(adopt="theirs")])  # the user said use it
+    assert counts["failed"] == 0 and list(silo.cols) == ["theirs"] and silo.cols["theirs"]["slug"] == "placarrd-mw"
+    assert "x1" not in silo.members["theirs"] and "conflict" not in collections.load_state()["mw"]
+    assert any("now using Silo's existing collection" in m for m in log)
+
+
+def test_marked_collections_whose_key_is_gone_are_removed():
+    silo = FakeSilo()
+    silo.cols["gone"] = {"id": "gone", "title": "Old thing", "slug": "placarrd-zz"}
+    silo.members["gone"] = []
+    silo.cols["user"] = {"id": "user", "title": "Mine", "slug": "mine"}
+    silo.members["user"] = []
+    run(silo, [most_watched()])
+    assert "gone" not in silo.cols and "user" in silo.cols
