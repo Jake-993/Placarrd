@@ -119,6 +119,25 @@ def receive(app: str, body: dict) -> dict:
     return {"ok": True, "action": "queued"}
 
 
+def enqueue(kind: str, ids: dict, title: str, why: str, app: str = "api", delay: float = 0) -> dict:
+    """Refresh one title soon, the same way a webhook does (used by the public API).
+    Retries while Silo catches up, like a webhook import."""
+    ids = {k: str(v) for k, v in ids.items() if v and str(v) != "0"}
+    key = f"{kind}:" + ",".join(f"{k}={v}" for k, v in sorted(ids.items()))
+    with _cond:
+        job = _jobs.get(key)
+        if job:
+            job["attempt"], job["due"] = 0, min(job["due"], time.time() + delay)
+            job["ev"]["status"] = "Queued"
+        else:
+            job = {"app": app, "kind": kind, "arr_id": None, "ids": ids, "ph_key": None, "title": title,
+                   "import": False, "deleted": False, "attempt": 0, "due": time.time() + delay,
+                   "ev": _record(app, why, title, "Queued")}
+            _jobs[key] = job
+        _cond.notify_all()
+    return job["ev"]
+
+
 # ------------------------------------------------------------------ one title
 def _other_indexes(cfg: dict) -> dict:
     """Every source but Sonarr and Radarr, from the last full run (fetched once if there wasn't one)."""
@@ -136,6 +155,17 @@ def _other_indexes(cfg: dict) -> dict:
                 log.warning("webhook: %s unavailable: %s", key, e)
         engine.LAST["indexes"] = cached
     return {k: v for k, v in cached.items() if k not in ("sonarr", "radarr", "placeholders")}
+
+
+def _all_indexes(cfg: dict) -> dict:
+    """Every source, from the last full run (read once now if there wasn't one). An API refresh
+    isn't about a Sonarr or Radarr change, so their data from that run is still right."""
+    cached = engine.LAST.get("indexes")
+    if cached is None or not engine.LAST.get("full"):
+        from .sources import gather
+        cached, _ = gather(cfg["sources"], cfg["timezone"])
+        engine.LAST.update(indexes=cached, full=True)
+    return {k: v for k, v in cached.items() if k != "placeholders"}
 
 
 def _find(silo, cfg: dict, job: dict, search: bool) -> list[dict]:
@@ -171,7 +201,7 @@ def refresh(job: dict) -> str:
     say = lambda m: (notes.append(m), log.info("webhook: %s", m))
     try:
         cfg = store.load_config()
-        if not (cfg.get("webhooks") or {}).get("enabled", True):
+        if job["app"] in ("sonarr", "radarr") and not (cfg.get("webhooks") or {}).get("enabled", True):
             job["ev"]["status"] = "Skipped: webhooks are switched off"
             return "done"
         if not cfg["silo"].get("url"):
@@ -189,7 +219,7 @@ def refresh(job: dict) -> str:
             if placeholders.remove_one(cfg, job["ph_key"], lambda m: say("Removed its coming-soon placeholder")):
                 job["placeholder"] = True
         clock = Clock(cfg["timezone"])
-        indexes = _other_indexes(cfg)
+        indexes = _all_indexes(cfg) if job["app"] == "api" else _other_indexes(cfg)
         arr = cfg["sources"].get(job["app"]) or {}
         if arr.get("enabled") and arr.get("url") and arr.get("api_key") and job.get("arr_id") and not job["deleted"]:
             fetch = fetch_radarr(arr, clock, movie_id=job["arr_id"]) if job["app"] == "radarr" \

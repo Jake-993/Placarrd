@@ -33,6 +33,8 @@ _cache: dict = {}
 async def lifespan(app):
     threading.Thread(target=engine.scheduler, daemon=True).start()
     webhooks.ensure_token()
+    from .api import ensure_key
+    ensure_key()
     threading.Thread(target=webhooks.worker, daemon=True).start()
     yield
 
@@ -47,7 +49,8 @@ async def basic_auth(request: Request, call_next):
     import hmac
     import os
     user, pw = os.environ.get("PLACARRD_USERNAME", ""), os.environ.get("PLACARRD_PASSWORD", "")
-    if pw and not request.url.path.startswith("/api/webhook/"):  # webhooks carry their own token instead
+    # webhooks carry their own token, and the public API its own key, instead
+    if pw and not request.url.path.startswith(("/api/webhook/", "/api/v1/")):
         got = request.headers.get("authorization", "")
         ok = False
         if got.lower().startswith("basic "):
@@ -120,7 +123,7 @@ async def put_config(request: Request):
 
 @app.get("/api/meta")
 def meta():
-    names = {"silo": "Silo", **{s["key"]: s["name"] for s in SOURCES}}
+    names = {"silo": "Silo", "api": "API labels", **{s["key"]: s["name"] for s in SOURCES}}
     return {
         "fields": [{"key": k, "label": lab, "type": t, "kind": kind, "source": src, "source_name": names[src]}
                    for src, group in FIELDS.items() for (k, lab, t, kind, _) in group],
@@ -179,10 +182,10 @@ _plan_lock = threading.Lock()
 def _plan(refresh: bool = False):
     fresh = lambda: "plan" in _cache and time.time() - _cache["plan"][0] <= 600
     if not refresh and fresh():
-        return _cache["plan"][1]
+        return engine.relabel(_cache["plan"][1], store.load_config())
     with _plan_lock:  # many thumbnail requests arrive at once: only one of them fetches
         if not refresh and fresh():
-            return _cache["plan"][1]
+            return engine.relabel(_cache["plan"][1], store.load_config())
         cfg = store.load_config()
         if not cfg["silo"].get("url"):
             raise HTTPException(502, "Silo isn't set up yet")
@@ -204,7 +207,7 @@ def library(refresh: bool = False):
     except Exception as e:
         raise HTTPException(502, str(e))
     state = store.load_state()
-    return {"rows": [{**{k: v for k, v in r.items() if k != "poster_url"},
+    return {"rows": [{**{k: v for k, v in r.items() if k != "poster_url" and not k.startswith("_")},
                       "applied": state.get(r["content_id"], {}).get("overlays", [])} for r in rows],
             "errors": _cache["plan"][2]}
 
@@ -463,6 +466,26 @@ def run_status():
     return engine.RUN
 
 
+# ---------------------------------------------------------------- public API (/api/v1, see app/api.py)
+@app.get("/api/apikey")
+def api_key():
+    from .api import ensure_key, env_key
+    return {"key": ensure_key(), "from_env": bool(env_key())}
+
+
+@app.post("/api/apikey")
+def api_new_key():
+    from .api import new_key
+    return {"key": new_key(), "from_env": False}
+
+
+@app.get("/api/docs", include_in_schema=False)
+def api_docs():
+    return FileResponse(ROOT / "static" / "api-docs.html", headers={"Cache-Control": "no-cache"})
+
+
+from .api import api as public_api  # noqa: E402  (imports this module's routes)
+app.mount("/api/v1", public_api)
 app.mount("/fonts", StaticFiles(directory=ROOT.parent / "fonts"), name="fonts")
 
 

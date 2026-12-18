@@ -7,6 +7,13 @@ and release notes can be updated from one place. Each pull request adds its line
 ## Unreleased
 
 ### Added
+- Public REST API at `/api/v1`, protected by an API key (Settings → API, or `PLACARRD_API_KEY`), covering
+  overlays, library, runs, settings, placeholders, webhooks, images and backups. Interactive docs at
+  `/api/docs`, OpenAPI spec at `/api/v1/openapi.json`, and `/api/v1/health` for uptime checks.
+- Labels: other programs can tag a title (by Silo id or TMDB/TVDB/IMDb id) with text and an optional
+  expiry, such as "Requested by Sam". Overlays use them through the new `api.labels`, `api.text` and
+  `api.expires_in` fields, and the poster is redrawn within seconds.
+- Full backup and restore of settings, overlays, images and labels as one JSON file (through the API).
 - Sonarr and Radarr webhooks: an import, upgrade, rename or delete updates only that show or
   movie straight away, and takes down its coming-soon placeholder. Retries after 2, 10 and 30
   minutes while Silo catches up. Settings → Webhooks has the addresses and recent events. (#8)
