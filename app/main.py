@@ -1,0 +1,407 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import io
+import logging
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+import threading
+import time
+from pathlib import Path
+
+import re
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import engine, store
+from .designs import default_overlays
+from .render import render_to_jpeg
+from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
+from .templating import OPS
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+ROOT = Path(__file__).resolve().parent
+_cache: dict = {}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    threading.Thread(target=engine.scheduler, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Placarrd", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def basic_auth(request: Request, call_next):
+    """Optional login: set PLACARRD_USERNAME and PLACARRD_PASSWORD to require one."""
+    import base64
+    import hmac
+    import os
+    user, pw = os.environ.get("PLACARRD_USERNAME", ""), os.environ.get("PLACARRD_PASSWORD", "")
+    if pw:
+        got = request.headers.get("authorization", "")
+        ok = False
+        if got.lower().startswith("basic "):
+            try:
+                u, _, p = base64.b64decode(got[6:]).decode().partition(":")
+                ok = hmac.compare_digest(u, user or u) and hmac.compare_digest(p, pw)
+            except Exception:
+                ok = False
+        if not ok:
+            return Response("Login required", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Placarrd"'})
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------- config
+@app.get("/api/config")
+def get_config():
+    return store.public_config()
+
+
+def _validate(cfg) -> dict:
+    """Reject anything that would lose overlays; fill gaps in the rest."""
+    if not isinstance(cfg, dict):
+        raise HTTPException(400, "Config must be an object")
+    ovs = cfg.get("overlays")
+    if not isinstance(ovs, list) or not ovs:
+        raise HTTPException(400, "Config needs at least one overlay")
+    seen = set()
+    for i, ov in enumerate(ovs):
+        if not isinstance(ov, dict) or not isinstance(ov.get("layers"), list) or not ov.get("id"):
+            raise HTTPException(400, f"Overlay {i + 1} is incomplete")
+        if ov["id"] in seen:
+            raise HTTPException(400, f"Overlay {i + 1} has a duplicate id")
+        seen.add(ov["id"])
+        ov.setdefault("name", "Overlay")
+        ov.setdefault("enabled", True)
+        ov.setdefault("slot", "Main")
+        ov["applies"] = ov.get("applies") if ov.get("applies") in ("movie", "series", "both") else "both"
+        ov["match"] = "any" if ov.get("match") == "any" else "all"
+        ov["conditions"] = [c for c in ov.get("conditions") or [] if isinstance(c, dict)]
+        ov["layers"] = [l for l in ov["layers"] if isinstance(l, dict)]
+        if not isinstance(ov.get("sample"), dict):
+            ov["sample"] = {}
+    for key in ("silo", "sources", "schedule"):
+        if key in cfg and not isinstance(cfg[key], dict):
+            raise HTTPException(400, f"“{key}” must be an object")
+    return cfg
+
+
+@app.put("/api/config")
+async def put_config(request: Request):
+    try:
+        cfg = await request.json()
+    except Exception:
+        raise HTTPException(400, "Not valid JSON")
+    store.save_config(_validate(cfg))
+    _cache.clear()
+    return store.public_config()
+
+
+@app.get("/api/meta")
+def meta():
+    names = {"silo": "Silo", **{s["key"]: s["name"] for s in SOURCES}}
+    return {
+        "fields": [{"key": k, "label": lab, "type": t, "kind": kind, "source": src, "source_name": names[src]}
+                   for src, group in FIELDS.items() for (k, lab, t, kind, _) in group],
+        "types": TYPES, "samples": SAMPLES, "ops": OPS, "sources": SOURCES,
+        "formatters": [
+            ["when", "today · tomorrow · in 5 days · 3 days ago"], ["date", "WED 23 DEC"], ["date_long", "23 DECEMBER"],
+            ["month", "MARCH 2027"], ["weekday", "WED"], ["plural:person:people", "person or people, by the number"],
+            ["ordinal", "1st, 2nd, 3rd"], ["default:text", "use text when empty"], ["join: / ", "join a list"],
+        ],
+    }
+
+
+@app.get("/api/presets")
+def presets():
+    return default_overlays()
+
+
+@app.get("/api/check")
+def check():
+    cfg = store.load_config()
+    out = {}
+    try:
+        if not cfg["silo"]["url"]:
+            raise RuntimeError("Not set up")
+        engine.silo_client(cfg).ping()
+        out["silo"] = {"ok": True}
+    except Exception as e:
+        out["silo"] = {"ok": False, "error": str(e)}
+    for k, c in cfg["sources"].items():
+        if c.get("enabled"):
+            err = engine.RUN.get("sources", {}).get(k)
+            out[k] = {"ok": not err, "error": err or ""}
+    return out
+
+
+@app.post("/api/test/{source}")
+def test(source: str):
+    if source != "silo" and source not in {s["key"] for s in SOURCES}:
+        raise HTTPException(404, "Unknown source")
+    cfg = store.load_config()
+    if source == "silo":
+        try:
+            n = len(engine.silo_client(cfg).list_items("series", cfg["silo"].get("library_id") or None))
+            return {"ok": True, "detail": f"Connected · {n} series"}
+        except Exception as e:
+            return {"ok": False, "detail": str(e)}
+    return test_source(source, cfg["sources"].get(source, {}), cfg["timezone"])
+
+
+# ---------------------------------------------------------------- library
+_plan_lock = threading.Lock()
+
+
+def _plan(refresh: bool = False):
+    fresh = lambda: "plan" in _cache and time.time() - _cache["plan"][0] <= 600
+    if not refresh and fresh():
+        return _cache["plan"][1]
+    with _plan_lock:  # many thumbnail requests arrive at once: only one of them fetches
+        if not refresh and fresh():
+            return _cache["plan"][1]
+        cfg = store.load_config()
+        if not cfg["silo"].get("url"):
+            raise HTTPException(502, "Silo isn't set up yet")
+        try:
+            rows, errors = engine.plan(cfg)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(502, f"Couldn't read Silo: {engine.short_error(e)}")
+        engine.RUN["sources"] = errors
+        _cache["plan"] = (time.time(), rows, errors)
+        return rows
+
+
+@app.get("/api/library")
+def library(refresh: bool = False):
+    try:
+        rows = _plan(refresh)
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    state = store.load_state()
+    return {"rows": [{**{k: v for k, v in r.items() if k != "poster_url"},
+                      "applied": state.get(r["content_id"], {}).get("overlays", [])} for r in rows],
+            "errors": _cache["plan"][2]}
+
+
+SOURCE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def _clean_poster(source: str) -> bytes:
+    if source in ("sample:series", "sample:movie"):
+        return (ROOT / "static" / "samples" / f"sample-{source.split(':', 1)[1]}.jpg").read_bytes()
+    if source.startswith("sample:") or not SOURCE_RE.match(source):
+        raise HTTPException(404, "No such poster")
+    orig = store.original_path(source)
+    if orig.exists():
+        return orig.read_bytes()
+    row = next((r for r in _plan() if r["content_id"] == source), None)
+    if not row or not row.get("poster_url"):
+        raise HTTPException(404, "No poster for this title")
+    try:
+        return engine.silo_client(store.load_config()).download_poster(source, row["poster_url"])
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't fetch the poster: {e}")
+
+
+_thumbs: "OrderedDict[tuple, bytes]" = OrderedDict()
+
+
+def _thumb(data: bytes, w: int) -> bytes:
+    """Small posters for lists, cached by content hash (only the small copies are kept)."""
+    from PIL import Image
+    key = (hashlib.md5(data).hexdigest(), w)
+    if key in _thumbs:
+        _thumbs.move_to_end(key)
+        return _thumbs[key]
+    im = Image.open(io.BytesIO(data)).convert("RGB")
+    im.thumbnail((w, w * 2))
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=82)
+    _thumbs[key] = out.getvalue()
+    if len(_thumbs) > 3000:
+        _thumbs.popitem(last=False)
+    return _thumbs[key]
+
+
+@app.get("/api/poster/{source}")
+def poster(source: str, w: int = 0):
+    data = _clean_poster(source)
+    if 16 <= w <= 600:
+        data = _thumb(data, w)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "max-age=600"})
+
+
+class RenderReq(BaseModel):
+    source: str
+    layers: list
+    vars: dict = {}
+
+
+@app.post("/api/render")
+def render(req: RenderReq):
+    layers = [l for l in req.layers if isinstance(l, dict)]
+    return Response(render_to_jpeg(_clean_poster(req.source), layers, req.vars, quality=88),
+                    media_type="image/jpeg")
+
+
+@app.get("/api/preview/{content_id}")
+def preview(content_id: str):
+    f = store.preview_path(content_id)
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- image assets
+ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,80}\.png$")
+
+
+@app.get("/api/assets")
+def list_assets():
+    return sorted(f.name for f in store.assets_dir().glob("*.png"))
+
+
+@app.post("/api/assets")
+async def upload_asset(request: Request):
+    from PIL import Image
+    form = await request.form()
+    up = form.get("file")
+    if up is None or not hasattr(up, "read"):
+        raise HTTPException(400, "No file")
+    data = await up.read()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Images must be under 8 MB")
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.load()
+    except Exception:
+        raise HTTPException(400, "That isn't an image Placarrd can read")
+    stem = re.sub(r"[^A-Za-z0-9 _.-]", "", Path(getattr(up, "filename", "") or "image").stem).strip(" .")[:60] or "image"
+    name, n = f"{stem}.png", 2
+    while (store.assets_dir() / name).exists():
+        name, n = f"{stem}-{n}.png", n + 1
+    im.convert("RGBA").save(store.assets_dir() / name, "PNG")  # always stored as PNG, metadata stripped
+    return {"name": name, "width": im.width, "height": im.height}
+
+
+@app.get("/api/assets/{name}")
+def get_asset(name: str):
+    f = store.assets_dir() / name
+    if not ASSET_RE.match(name) or not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, media_type="image/png")
+
+
+@app.delete("/api/assets/{name}")
+def delete_asset(name: str):
+    f = store.assets_dir() / name
+    if not ASSET_RE.match(name) or not f.exists():
+        raise HTTPException(404)
+    f.unlink()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- sharing designs
+@app.get("/api/export")
+def export(ids: str = ""):
+    """Overlays plus the images they use, as one file someone else can import."""
+    import base64
+    cfg = store.load_config()
+    want = {i for i in ids.split(",") if i}
+    ovs = [o for o in cfg["overlays"] if not want or o["id"] in want]
+    assets = {}
+    for o in ovs:
+        for l in o["layers"]:
+            name = l.get("asset")
+            f = store.assets_dir() / str(name or "")
+            if l.get("type") == "image" and name and ASSET_RE.match(name) and f.exists():
+                assets[name] = base64.b64encode(f.read_bytes()).decode()
+    body = {"placarrd": 1, "overlays": ovs, "assets": assets}
+    fname = "placarrd-overlays.json" if len(ovs) != 1 else re.sub(r"[^A-Za-z0-9-]+", "-", ovs[0]["name"]).strip("-").lower() + ".placarrd.json"
+    return Response(json.dumps(body, indent=2), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.post("/api/import")
+async def import_overlays(request: Request):
+    """Accepts an export file; saves its images and returns its overlays with fresh ids."""
+    import base64
+    import uuid
+    from PIL import Image
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "That file isn't a Placarrd export")
+    if not isinstance(body, dict) or not isinstance(body.get("overlays"), list):
+        raise HTTPException(400, "That file isn't a Placarrd export")
+    renamed = {}
+    for name, b64 in (body.get("assets") or {}).items():
+        try:
+            im = Image.open(io.BytesIO(base64.b64decode(b64)))
+            im.load()
+        except Exception:
+            continue
+        stem = re.sub(r"[^A-Za-z0-9 _.-]", "", Path(str(name)).stem).strip(" .")[:60] or "image"
+        new, n = f"{stem}.png", 2
+        while (store.assets_dir() / new).exists():
+            new, n = f"{stem}-{n}.png", n + 1
+        im.convert("RGBA").save(store.assets_dir() / new, "PNG")
+        renamed[name] = new
+    out = []
+    for o in body["overlays"]:
+        if not isinstance(o, dict) or not isinstance(o.get("layers"), list):
+            continue
+        o = {**o, "id": uuid.uuid4().hex[:8]}
+        o["layers"] = [{**l, "id": uuid.uuid4().hex[:8], **({"asset": renamed.get(l.get("asset"), l.get("asset"))} if l.get("type") == "image" else {})}
+                       for l in o["layers"] if isinstance(l, dict)]
+        out.append(_validate({"overlays": [o]})["overlays"][0])
+    if not out:
+        raise HTTPException(400, "No overlays in that file")
+    return {"overlays": out, "assets": list(renamed.values())}
+
+
+# ---------------------------------------------------------------- runs
+class RunReq(BaseModel):
+    dry: bool = False
+    force: bool = False
+
+
+@app.post("/api/run")
+def start_run(req: RunReq, bg: BackgroundTasks):
+    if engine.RUN["running"]:
+        raise HTTPException(409, "already running")
+    _cache.pop("plan", None)
+    if not req.dry:
+        cfg = store.load_config()
+        if not cfg["schedule"].get("armed"):
+            cfg["schedule"]["armed"] = True  # first real apply: the schedule may take over from here
+            store.save_config(cfg)
+    bg.add_task(engine.run, req.dry, req.force)
+    return {"ok": True}
+
+
+@app.post("/api/restore")
+def restore(bg: BackgroundTasks):
+    if engine.RUN["running"]:
+        raise HTTPException(409, "already running")
+    bg.add_task(engine.restore_all)
+    return {"ok": True}
+
+
+@app.get("/api/run")
+def run_status():
+    return engine.RUN
+
+
+app.mount("/fonts", StaticFiles(directory=ROOT.parent / "fonts"), name="fonts")
+app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

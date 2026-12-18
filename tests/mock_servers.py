@@ -1,0 +1,173 @@
+"""A fake Silo + Sonarr on one port, for local testing and screenshots."""
+import io, math, random, sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from fastapi import FastAPI, Form, UploadFile, File, Request
+from fastapi.responses import Response
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+import uvicorn
+
+FONTS = Path(__file__).resolve().parent.parent / "fonts"
+UPLOADS = Path("/tmp/mock-uploads"); UPLOADS.mkdir(exist_ok=True)
+now = datetime.now(timezone.utc)
+D = lambda d, h=2: (now.replace(hour=h, minute=0, second=0, microsecond=0) + timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+# title, palette, status scenario
+SHOWS = [
+ ("The Quiet Hours", ((18,32,44),(196,120,70)), [(3,1,D(5))], "continuing"),
+ ("Northline", ((10,24,30),(90,170,170)), [(2,1,D(-6),True),(2,2,D(1))], "continuing"),
+ ("Paper Kingdoms", ((40,16,20),(220,170,90)), [(1,1,D(-3),True),(1,2,D(4))], "continuing"),
+ ("Low Tide", ((14,20,36),(120,140,210)), [(4,9,D(-5),True),(4,10,D(2),False,"season")], "continuing"),
+ ("Ironwood", ((26,22,14),(170,140,80)), [(5,10,D(-2),True,"series")], "ended"),
+ ("Glass Harbour", ((22,14,30),(200,120,180)), [(2,5,D(-4),True),(2,6,D(3))], "continuing"),
+ ("Station Eleven-B", ((12,12,12),(230,90,60)), [(3,1,D(74))], "continuing"),
+ ("Wild Acre", ((16,26,14),(150,190,90)), [], "ended"),
+ ("Cold Open", ((30,30,34),(200,200,210)), [(6,8,D(-120),True)], "continuing"),
+ ("Halfway House", ((36,20,10),(240,150,60)), [(2,1,D(1))], "continuing"),
+]
+
+MOVIES = [
+ ("Saltmarsh", ((20,26,30),(200,170,120))),
+ ("The Long Night Shift", ((12,10,24),(150,110,230))),
+ ("Orchard", ((30,22,10),(230,160,70))),
+ ("Fault Lines", ((28,12,12),(220,80,60))),
+ ("Weathervane", ((14,22,26),(120,190,200))),
+ ("Common Ground", ((18,24,14),(170,200,120))),
+]
+
+from functools import lru_cache
+
+@lru_cache(maxsize=64)
+def poster(i):
+    title, (bg, fg), *_ = (SHOWS + MOVIES)[i]
+    rnd = random.Random(i)
+    img = Image.new("RGB", (1000, 1500), bg)
+    d = ImageDraw.Draw(img)
+    for k in range(9):
+        r = rnd.randint(120, 520); x = rnd.randint(-100, 1100); y = rnd.randint(0, 1100)
+        c = tuple(int(bg[j] + (fg[j]-bg[j]) * (0.25 + 0.5*k/9)) for j in range(3))
+        (d.ellipse if k % 2 else d.rectangle)((x-r, y-r//(1+k%3), x+r, y+r), fill=c)
+    img = img.filter(ImageFilter.GaussianBlur(28))
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 1050, 1000, 1500), fill=tuple(max(0, v - 8) for v in bg))
+    size = 120
+    while True:
+        f = ImageFont.truetype(str(FONTS/"Inter-Black.otf"), size)
+        if f.getlength(title.upper()) < 860: break
+        size -= 4
+    d.text((500, 1250), title.upper(), font=f, fill=(240, 234, 222), anchor="ms")
+    d.text((500, 1310), "SERIES" if i < len(SHOWS) else "A FILM", font=ImageFont.truetype(str(FONTS/"Inter-SemiBold.otf"), 26), fill=tuple(fg), anchor="ms")
+    b = io.BytesIO(); img.save(b, "JPEG", quality=90); return b.getvalue()
+
+import os
+SCALE = int(os.environ.get("MOCK_SCALE", "0"))  # add this many extra shows and films for load tests
+if SCALE:
+    rnd = random.Random(7)
+    for k in range(SCALE):
+        SHOWS.append((f"Show {k:05d}", ((20, 20, 30), (rnd.randint(60, 240), rnd.randint(60, 240), 120)),
+                      [(rnd.randint(1, 6), rnd.choice([1, 2, 5]), D(rnd.randint(-40, 60)), rnd.random() > .3)], rnd.choice(["continuing", "ended"])))
+        MOVIES.append((f"Film {k:05d}", ((20, 20, 30), (120, rnd.randint(60, 240), rnd.randint(60, 240)))))
+
+CACHE = {}
+app = FastAPI()
+
+@app.get("/api/v1/health")
+def health(): return {"ok": True}
+
+@app.get("/api/v2/admin/catalog/items")
+def items(request: Request, type: str | None = None, limit: int = 50, cursor: str | None = None, content_ids: str | None = None):
+    if not request.headers.get("authorization", "").startswith("Bearer "): return Response(status_code=401)
+    start = int(cursor or 0)
+    if content_ids:
+        both = items(request, "series", 100000).get("items", []) + items(request, "movie", 100000).get("items", [])
+        return {"items": [i for i in both if i["content_id"] == content_ids], "page": {"has_more": False}}
+    if type == "movie":
+        rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": 2021 + i % 5,
+                 "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?sig=x",
+                 "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6])} for i, m in enumerate(MOVIES)]
+    else:
+        rows = [{"content_id": f"c{i:05d}", "type": "series", "title": s[0], "year": 2019 + i % 6,
+                 "tvdb_id": 1000 + i, "tmdb_id": 3000 + i, "poster_url": f"/art/c{i:05d}.jpg?sig=x", "library_ids": ["tv"],
+                 "added_at": D(-[400, 300, 3, 200, 500, 100, 250, 700, 5, 365][i % 10])} for i, s in enumerate(SHOWS)]
+    page = rows[start:start + limit]
+    more = start + limit < len(rows)
+    return {"items": page, "page": {"has_more": more, "next_cursor": str(start + limit) if more else None}}
+
+@app.get("/art/{cid}.jpg")
+def art(cid: str):
+    i = int(cid[1:]) % 16 if SCALE else int(cid[1:])
+    if cid in CACHE: return Response(CACHE[cid], media_type="image/jpeg")
+    return Response(poster(i), media_type="image/jpeg")
+
+@app.post("/api/v2/admin/items/{cid}/images/upload")
+async def upload(cid: str, type: str = Form(...), image: UploadFile = File(...)):
+    data = await image.read()
+    CACHE[cid] = data
+    (UPLOADS / f"{cid}.jpg").write_bytes(data)
+    return {"ok": True}
+
+@app.get("/sonarr/api/v3/tag")
+def stags(): return [{"id": 1, "label": "4k"}, {"id": 2, "label": "kids"}]
+
+@app.get("/sonarr/api/v3/series")
+def series():
+    return [{"id": i + 1, "title": s[0], "tvdbId": 1000 + i, "tmdbId": 3000 + i, "status": s[3], "tags": [1] if i in (1, 3) else [],
+             "network": "Channel 4", "genres": ["Drama"], "monitored": True, "firstAired": D(-900),
+             "seasons": [{"seasonNumber": n} for n in range(0, 7)]} for i, s in enumerate(SHOWS)]
+
+@app.get("/radarr/api/v3/tag")
+def rtags(): return [{"id": 1, "label": "4k"}]
+
+@app.get("/radarr/api/v3/movie")
+def movies():
+    return [{"id": i + 1, "title": m[0], "tmdbId": 5000 + i, "imdbId": f"tt9{i:06d}", "tags": [1] if i in (0, 2) else [],
+             "monitored": True, "hasFile": True, "studio": "Northern Pictures", "genres": ["Drama"], "certification": "15",
+             "runtime": 110, "added": D(-[2, 40, 3, 90, 60, 15][i % 6]), "inCinemas": D(-200), "digitalRelease": D([-20, -100, 5, -300, -45, -10][i % 6]),
+             "movieFile": {"quality": {"quality": {"name": "Bluray-2160p" if i in (0, 2) else "WEBDL-1080p", "resolution": 2160 if i in (0, 2) else 1080}}}}
+            for i, m in enumerate(MOVIES)]
+
+@app.get("/maintainerr/api/collections")
+def mcols():
+    return [{"id": 1, "title": "Leaving soon", "isActive": True, "deleteAfterDays": 30, "arrAction": 0, "type": 1,
+             "media": [{"tmdbId": 5003, "addDate": D(-24)}, {"tmdbId": 5004, "addDate": D(-10)}]},
+            {"id": 2, "title": "Review", "isActive": True, "deleteAfterDays": 30, "arrAction": 4, "type": 1,
+             "media": [{"tmdbId": 5005, "addDate": D(-29)}]}]
+
+@app.get("/tautulli/api/v2")
+def tautulli(cmd: str, stat_id: str = "", rating_key: str = ""):
+    if cmd == "get_home_stats":
+        rows = [{"rating_key": "m1", "users_watched": 5, "total_plays": 9}] if stat_id == "popular_movies" else [{"rating_key": "s7", "users_watched": 3, "total_plays": 14}]
+        return {"response": {"result": "success", "data": {"stat_id": stat_id, "rows": rows}}}
+    guids = {"m1": ["tmdb://5001"], "s7": ["tvdb://1007"]}.get(rating_key, [])
+    return {"response": {"result": "success", "data": {"guids": guids}}}
+
+@app.get("/tracearr/api/v2/public/history")
+def history(cursor: str | None = None):
+    rows = []
+    plays = [(5000, "movie", ["u1", "u2", "u3", "u4"]), (5002, "movie", ["u1", "u2"]), (None, "episode", ["u1", "u2", "u3", "u5", "u6"]),
+             (5001, "movie", ["u3"])]
+    for tm, mt, users in plays:
+        for u in users:
+            if mt == "movie":
+                rows.append({"media_type": "movie", "media": {"tmdb_id": tm, "type": "movie"}, "user_id": u, "started_at": D(-1)})
+            else:
+                rows.append({"media_type": "episode", "show": {"tvdb_id": 1005, "tmdb_id": 3005}, "user_id": u, "started_at": D(-2)})
+    return {"data": rows, "meta": {"nextCursor": None}}
+
+@app.get("/tmdb/3/trending/{media}/{window}")
+def trending(media: str, window: str, page: int = 1):
+    if page > 1: return {"results": []}
+    return {"results": [{"id": 5002}, {"id": 9999}, {"id": 5005}] if media == "movie" else [{"id": 3001}, {"id": 3006}]}
+
+@app.get("/sonarr/api/v3/calendar")
+def calendar():
+    out = []
+    for i, s in enumerate(SHOWS):
+        for e in s[2]:
+            sn, en, air, *rest = e
+            out.append({"seriesId": i + 1, "seasonNumber": sn, "episodeNumber": en, "airDateUtc": air,
+                        "hasFile": rest[0] if rest else False, "finaleType": rest[1] if len(rest) > 1 else None})
+    return out
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 9100, log_level="warning")

@@ -1,0 +1,316 @@
+"""The run: gather data, pick overlays for every title, render and upload."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+
+from . import store
+from .clients import Silo
+from .render import fill_template, has_marker, render_to_jpeg
+from .sources import gather
+from .templating import choose
+
+log = logging.getLogger("placarrd")
+
+RUN = {"running": False, "dry": False, "started": None, "finished": None,
+       "log": [], "results": [], "summary": {}, "sources": {}, "progress": [0, 0]}
+_run_lock = threading.Lock()
+
+
+_log_lock = threading.Lock()
+
+
+def _say(msg: str) -> None:
+    with _log_lock:
+        RUN["log"].append(f"{datetime.now().strftime('%H:%M:%S')}  {msg}")
+        if len(RUN["log"]) > 600:
+            del RUN["log"][:100]
+    log.info(msg)
+
+
+def silo_client(cfg: dict) -> Silo:
+    s = cfg["silo"]
+    return Silo(s["url"], s["api_key"], s.get("auth_header", "Authorization"), s.get("auth_prefix", "Bearer "))
+
+
+def _ids(item: dict) -> dict:
+    out = {}
+    for key in ("tmdb_id", "tvdb_id", "imdb_id"):
+        v = item.get(key) or (item.get("provider_ids") or {}).get(key.replace("_id", ""))
+        if v:
+            out[key] = str(v)
+    return out
+
+
+def _silo_dates(it: dict, clock) -> dict:
+    """Added and release dates from Silo's own item, whatever the field is called."""
+    from .sources import _ts
+    out = {}
+    for key, names in (("added", ("added_at", "date_added", "dateAdded", "created_at", "createdAt")),
+                       ("released", ("release_date", "releaseDate", "premiere_date", "premiereDate",
+                                     "first_air_date", "originally_available_at", "air_date"))):
+        t = next((_ts(it[n]) for n in names if it.get(n)), None)
+        if not t:
+            continue
+        d = clock.days(t)
+        if key == "added":
+            out["silo.added_ago"] = max(-d, 0)
+        elif d > 0:
+            out["silo.released_in"] = d
+        else:
+            out["silo.released_ago"] = -d
+    return out
+
+
+def layers_for(chosen: list[dict]) -> list[dict]:
+    """Overlays higher in the list draw on top."""
+    out = []
+    for ov in reversed(chosen):
+        out.extend(ov["layers"])
+    return out
+
+
+def _fingerprint(layers: list, fields: dict) -> str:
+    texts = [fill_template(l.get("text", ""), fields) for l in layers if l.get("type") == "text"]
+    blob = json.dumps({"l": layers, "t": texts}, sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
+def plan(cfg: dict) -> tuple[list[dict], dict]:
+    silo = silo_client(cfg)
+    lib = cfg["silo"].get("library_id") or None
+    items = []
+    for kind in ("series", "movie"):
+        if cfg["silo"].get("movies" if kind == "movie" else "series", True):
+            items += [(kind, it) for it in silo.list_items(kind, lib)]
+    indexes, errors = gather(cfg["sources"], cfg["timezone"])
+    from .sources import Clock
+    clock = Clock(cfg["timezone"])
+    rows = []
+    for kind, it in items:
+        if not isinstance(it, dict) or not it.get("content_id"):
+            continue  # malformed row from Silo: skip it rather than stop the run
+        ids = _ids(it)
+        fields = {"silo.title": it.get("title"), "silo.year": it.get("year"), "silo.type": kind, **_silo_dates(it, clock)}
+        matched = []
+        for src, idx in indexes.items():
+            got = idx.get(ids, kind)
+            if got:
+                matched.append(src)
+                fields.update(got)
+        # fall back to Sonarr/Radarr dates when Silo doesn't expose its own
+        if "silo.released_ago" not in fields and "silo.released_in" not in fields:
+            alt = fields.get("radarr.release_ago", fields.get("radarr.cinema_ago", fields.get("sonarr.first_aired_ago")))
+            if alt is not None:
+                fields["silo.released_ago"] = alt
+        if "silo.added_ago" not in fields:
+            alt = fields.get("radarr.added_ago", fields.get("sonarr.added_ago"))
+            if alt is not None:
+                fields["silo.added_ago"] = alt
+        chosen = choose(cfg["overlays"], fields, kind)
+        rows.append({"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"),
+                     "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
+                     "overlays": [o["id"] for o in chosen]})
+    return rows, errors
+
+
+WORKERS = 4  # posters processed at once; Silo uploads dominate the time
+GIVE_UP_AFTER = 20  # consecutive failures before a run stops (the next run tries again)
+
+
+def short_error(e: Exception) -> str:
+    import requests
+    if isinstance(e, requests.exceptions.ConnectionError):
+        return "can't reach the server"
+    if isinstance(e, requests.exceptions.Timeout):
+        return "the server took too long to answer"
+    msg = str(e)
+    return msg if len(msg) < 160 else msg[:157] + "…"
+
+
+def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: bool) -> tuple[str | None, dict | None]:
+    """Work out and carry out one title. Returns (action, new state entry or None to drop it)."""
+    cid = row["content_id"]
+    chosen = [by_id[i] for i in row["overlays"] if i in by_id]
+    if not chosen:
+        if not prev:
+            return None, None
+        orig = store.original_path(cid)
+        if not orig.exists():
+            _say(f"can't restore {row['title']}: no clean backup — reset its poster in Silo")
+        elif not dry:
+            silo.upload_poster(cid, orig.read_bytes())
+        return "restored", None
+    layers = layers_for(chosen)
+    fp = _fingerprint(layers, row["fields"])
+    if prev and prev.get("fingerprint") == fp and not force:
+        return "unchanged", prev
+    orig = store.original_path(cid)
+    if not orig.exists():
+        if prev:
+            _say(f"skip {row['title']}: overlay recorded but no clean backup")
+            return "skipped", prev
+        if not row.get("poster_url"):
+            _say(f"skip {row['title']}: no poster in Silo")
+            return "skipped", None
+        data = silo.download_poster(cid, row["poster_url"]) if hasattr(silo, "download_poster") else silo.download(row["poster_url"])
+        if has_marker(data):
+            _say(f"skip {row['title']}: its poster in Silo already has a Placarrd overlay but there's no clean backup — "
+                 "reset the poster in Silo (Edit Metadata → Artwork) and it'll be picked up next run")
+            return "skipped", None
+        tmp = orig.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(orig)  # never leave a half-written backup behind
+    jpeg = render_to_jpeg(orig.read_bytes(), layers, row["fields"])
+    if dry:
+        store.preview_path(cid).write_bytes(jpeg)
+        return "applied", prev
+    silo.upload_poster(cid, jpeg)
+    return "applied", {"overlays": [o["name"] for o in chosen], "fingerprint": fp, "title": row["title"],
+                       "applied": datetime.now(timezone.utc).isoformat()}
+
+
+def run(dry: bool = False, force: bool = False) -> None:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    if not _run_lock.acquire(blocking=False):
+        return
+    try:
+        RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={}, progress=[0, 0])
+        cfg = store.load_config()
+        silo = silo_client(cfg)
+        by_id = {o["id"]: o for o in cfg["overlays"]}
+        _say(("Dry run" if dry else "Run") + " started")
+        rows, errors = plan(cfg)
+        RUN["sources"] = errors
+        for k, e in errors.items():
+            _say(f"{k} unavailable: {e}")
+        _say(f"{len(rows)} titles in Silo · {sum(1 for r in rows if r['overlays'])} with an overlay")
+        state = store.load_state()
+        counts = {"applied": 0, "restored": 0, "unchanged": 0, "skipped": 0, "failed": 0}
+        RUN["summary"] = counts  # live: the Activity page polls this during the run
+        work = [r for r in rows if r["overlays"] or r["content_id"] in state]
+        RUN["progress"] = [0, len(work)]
+        lock = threading.Lock()
+        done_since_save = 0
+        streak = 0
+        stop = threading.Event()
+
+        def finish(row, action, entry):
+            nonlocal done_since_save, streak
+            with lock:
+                cid = row["content_id"]
+                RUN["progress"][0] += 1
+                if action is None:
+                    return
+                streak = streak + 1 if action == "failed" else 0
+                if streak >= GIVE_UP_AFTER and not stop.is_set():
+                    stop.set()
+                    _say(f"Stopping: {GIVE_UP_AFTER} titles failed in a row. Nothing else will be touched; the next run carries on.")
+                counts[action] += 1
+                if not dry and action != "failed":
+                    if entry is None:
+                        state.pop(cid, None)
+                    else:
+                        state[cid] = entry
+                names = ", ".join(by_id[i]["name"] for i in row["overlays"] if i in by_id)
+                RUN["results"].append({"content_id": cid, "title": row["title"], "action": action, "overlays": names})
+                RUN["results"] = RUN["results"][-2000:]
+                if action in ("applied", "restored"):
+                    _say(f"{action:8s} {row['title']} — {names or 'original poster'}")
+                done_since_save += 1
+                if not dry and done_since_save >= 25:  # survive a restart mid-run
+                    store.save_state(state)
+                    done_since_save = 0
+
+        def job(row):
+            if stop.is_set():
+                return None, None
+            try:
+                return _process(row, state.get(row["content_id"]), by_id, silo, dry, force)
+            except Exception as e:
+                _say(f"failed {row['title']}: {short_error(e)}")
+                return "failed", None
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            futures = {pool.submit(job, r): r for r in work}
+            for fut in as_completed(futures):
+                action, entry = fut.result()
+                finish(futures[fut], action, entry)
+        if not dry:
+            store.save_state(state)
+        RUN["summary"] = counts
+        if stop.is_set():
+            counts["not tried"] = len(work) - sum(counts.values())
+        _say("Finished: " + (", ".join(f"{v} {k}" for k, v in counts.items() if v) or "nothing to do"))
+    except Exception as e:
+        _say(f"Run stopped: {short_error(e)}")
+    finally:
+        RUN.update(running=False, finished=time.time())
+        _run_lock.release()
+
+
+def restore_all() -> None:
+    if not _run_lock.acquire(blocking=False):
+        return
+    try:
+        RUN.update(running=True, dry=False, started=time.time(), finished=None, log=[], results=[], summary={})
+        silo = silo_client(store.load_config())
+        state = store.load_state()
+        _say(f"Restoring {len(state)} posters")
+        for cid in list(state):
+            orig = store.original_path(cid)
+            try:
+                if orig.exists():
+                    silo.upload_poster(cid, orig.read_bytes())
+                    _say(f"restored {state[cid].get('title', cid)}")
+                state.pop(cid)
+            except Exception as e:
+                _say(f"failed {state[cid].get('title', cid)}: {short_error(e)}")
+        store.save_state(state)
+        _say("Restore finished")
+    finally:
+        RUN.update(running=False, finished=time.time())
+        _run_lock.release()
+
+
+def due(now_local: datetime, now_ts: float, sch: dict, last_daily, last_any: float) -> str | None:
+    """Which scheduled run (if any) should start now."""
+    if not sch.get("enabled") or not sch.get("armed"):
+        return None  # scheduled runs only start after you've applied once yourself
+    t = str(sch.get("time") or "").strip()
+    try:
+        hh, mm = (int(x) for x in t.split(":")[:2])
+    except ValueError:
+        hh = mm = None
+    if hh is not None and last_daily != now_local.date() and (now_local.hour, now_local.minute) >= (hh, mm) \
+            and (now_local.hour * 60 + now_local.minute) - (hh * 60 + mm) < 5:
+        return "daily"   # within 5 minutes of the set time, once a day
+    every = float(sch.get("every_hours") or 0)
+    if every > 0 and now_ts - last_any >= every * 3600:
+        return "interval"
+    return None
+
+
+def scheduler() -> None:
+    """Daily run at the set time, plus an optional re-check every N hours.
+    Re-checks only upload posters whose text or design actually changed."""
+    from .sources import safe_zone
+    last_daily, last_any = None, time.time()
+    while True:
+        try:
+            cfg = store.load_config()
+            now = datetime.now(safe_zone(cfg.get("timezone")))
+            which = due(now, time.time(), cfg.get("schedule", {}), last_daily, last_any)
+            if which:
+                if which == "daily":
+                    last_daily = now.date()
+                last_any = time.time()
+                log.info("scheduled %s run", which)
+                run()
+        except Exception as e:
+            log.warning("scheduler: %s", e)
+        time.sleep(20)

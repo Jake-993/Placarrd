@@ -1,0 +1,21 @@
+services:
+  placarrd:
+    image: ghcr.io/jake-993/placarrd:latest
+    container_name: placarrd
+    ports:
+      - "8686:8686"
+    environment:
+      TZ: Europe/London
+      # PLACARRD_USERNAME: admin      # set both to require a login
+      # PLACARRD_PASSWORD: change-me
+      # Optional: these pre-fill Settings on first start.
+      SILO_URL: http://silo:8090
+      SILO_API_KEY: ""
+      SONARR_URL: http://sonarr:8989
+      SONARR_API_KEY: ""
+      RADARR_URL: http://radarr:7878
+      RADARR_API_KEY: ""
+      # MAINTAINERR_URL, TAUTULLI_URL, TRACEARR_URL (+ _API_KEY) and TMDB_API_KEY work the same way
+    volumes:
+      - ./placarrd:/data      # config, state and the clean poster backups
+    restart: unless-stopped
