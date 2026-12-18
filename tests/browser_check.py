@@ -1,8 +1,8 @@
-"""Scripted browser test of every editor control. Needs the app on :8686 against tests/mock_servers.py."""
+"""Scripted browser test of every editor control. Needs the app on :7272 against tests/mock_servers.py."""
 import asyncio, json, sys
 from playwright.async_api import async_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8686"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:7272"
 problems = []
 
 

@@ -65,7 +65,7 @@ services:
     image: ghcr.io/jake-993/placarrd:latest
     container_name: placarrd
     ports:
-      - "8686:8686"
+      - "7272:7272"
     environment:
       TZ: Europe/London
     volumes:
@@ -73,7 +73,7 @@ services:
     restart: unless-stopped
 ```
 
-Save this as `docker-compose.yml` (or paste it into a Portainer stack) and run `docker compose up -d`. A fuller example with every optional setting is in [`docker-compose.yml`](docker-compose.yml). Then open `http://<host>:8686` and fill in **Settings**:
+Save this as `docker-compose.yml` (or paste it into a Portainer stack) and run `docker compose up -d`. A fuller example with every optional setting is in [`docker-compose.yml`](docker-compose.yml). Then open `http://<host>:7272` and fill in **Settings**:
 
 | Setting | Where to get it |
 |---|---|
@@ -96,7 +96,7 @@ docker compose pull
 docker compose up -d
 ```
 
-In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull image**. Your settings and backups in `/data` are kept. To stay on one version instead of `latest`, use a version tag such as `ghcr.io/jake-993/placarrd:1.0.0`.
+In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull image**. Your settings and backups in `/data` are kept.
 
 **Login.** By default the web UI is open to anyone who can reach it. To require a login, set `PLACARRD_USERNAME` and `PLACARRD_PASSWORD`. You should do this if the port is reachable from outside your home network.
 
@@ -113,7 +113,7 @@ In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull
 ```bash
 pip install -r requirements.txt
 python tests/mock_servers.py 9100 &          # fake Silo, Sonarr, Radarr, Maintainerr, Tautulli, Tracearr and TMDB
-PLACARRD_DATA=./data uvicorn app.main:app --reload --port 8686
+PLACARRD_DATA=./data uvicorn app.main:app --reload --port 7272
 ```
 
 In Settings, point Silo at `http://127.0.0.1:9100` and each source at `http://127.0.0.1:9100/<source>` (for example `/sonarr`, `/tmdb`), with any key.
