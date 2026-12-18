@@ -199,5 +199,19 @@ def calendar():
                         "hasFile": rest[0] if rest else False, "finaleType": rest[1] if len(rest) > 1 else None})
     return out
 
+@app.get("/radarr/api/v3/movie/{mid}")
+def movie(mid: int):
+    m = next((m for m in movies() if m["id"] == mid), None)
+    return m if m else Response(status_code=404)
+
+@app.get("/sonarr/api/v3/series/{sid}")
+def one_series(sid: int):
+    s = next((s for s in series() if s["id"] == sid), None)
+    return s if s else Response(status_code=404)
+
+@app.get("/sonarr/api/v3/episode")
+def episodes(seriesId: int):
+    return [e for e in calendar() if e["seriesId"] == seriesId]
+
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 9100, log_level="warning")

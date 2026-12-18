@@ -1198,6 +1198,53 @@ function drawSettings() {
     field(c.schedule, "every_hours", "Also check every", "number", "Hours. 0 turns it off. Unchanged posters are never re-uploaded."),
     field(c.schedule, "enabled", "Run automatically", "bool"),
     c.schedule.armed ? null : h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, "Automatic runs start after you press Apply to Silo for the first time, so nothing is uploaded before you've checked the designs."))));
+  g.append(webhookSettings());
+}
+function webhookSettings() {
+  // Sonarr/Radarr → Connect → Webhook: refresh just that title the moment it changes
+  const wh = S.cfg.webhooks ||= { enabled: true };
+  const secEl = h("div", { class: "set-sec" + (wh.enabled ? "" : " disabled") });
+  const sw = h("button", { class: "switch" + (wh.enabled ? " on" : ""), onclick: () => { wh.enabled = !wh.enabled; markDirty(); drawSettings(); } });
+  const urlFor = (app) => `${location.origin}/api/webhook/${app}?token=${encodeURIComponent(wh.token || "")}`;
+  const urlRow = (app, name) => {
+    const inp = h("input", { type: "text", readonly: true, value: urlFor(app), spellcheck: "false", onfocus: (e) => e.target.select() });
+    const copy = h("button", { class: "btn ghost", onclick: async () => {
+      try { await navigator.clipboard.writeText(inp.value); toast(`${name} address copied`); }
+      catch { inp.focus(); inp.select(); toast("Press Ctrl+C (or ⌘C) to copy"); }
+    } }, "Copy");
+    return h("div", { class: "frow" }, h("span", {}, `${name} address`), h("div", { class: "copy-row" }, inp, copy));
+  };
+  const steps = (name, triggers) => h("li", {}, h("b", {}, name), ": Settings → Connect → + → Webhook. Name it Placarrd, tick ",
+    triggers.map((t, i) => [i ? (i === triggers.length - 1 ? " and " : ", ") : "", h("b", {}, t)]),
+    `, paste the ${name} address above into URL, leave Method on POST, then press Test and Save.`);
+  const log = h("div", { class: "hint wh-log" }, "Loading…");
+  const loadLog = () => api("/api/webhooks").then((r) => {
+    if (r.token && r.token !== wh.token) { wh.token = r.token; drawSettings(); return; }
+    const when = (t) => new Date(t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    log.replaceChildren(...(r.events.length
+      ? r.events.slice(0, 10).map((e) => h("div", {}, h("span", { class: "wh-when" }, when(e.at)), ` ${e.app === "sonarr" ? "Sonarr" : "Radarr"} · ${e.event}${e.title ? ` · ${e.title}` : ""}: `, e.status))
+      : ["Nothing received since Placarrd started. Press Test in Sonarr or Radarr to check the connection."]));
+  }).catch(() => log.replaceChildren("Couldn't load recent webhooks."));
+  loadLog();
+  const fresh = h("button", { class: "btn ghost", onclick: async () => {
+    if (!confirm("Make a new webhook address? The old one stops working, so you'll need to paste the new one into Sonarr and Radarr.")) return;
+    const r = await api("/api/webhooks/token", { method: "POST" }).catch((e) => toast(e.message, true));
+    if (r) { wh.token = r.token; toast("New address made. Update Sonarr and Radarr."); drawSettings(); }
+  } }, "New address");
+  secEl.append(
+    h("h2", { class: "src-head" }, "Sonarr and Radarr webhooks", sw),
+    h("p", { class: "about" }, "Sonarr and Radarr tell Placarrd the moment something is imported, upgraded, renamed or deleted, and only that show or movie is updated: its poster is redrawn and its coming-soon placeholder removed. Scheduled runs carry on as normal."),
+    urlRow("sonarr", "Sonarr"), urlRow("radarr", "Radarr"),
+    h("div", { class: "frow" }, h("span"), h("div", { class: "hint" },
+      "If Sonarr or Radarr run on another machine or in another container, swap the start of the address for one they can reach, such as http://192.168.1.20:7272 or http://placarrd:7272 on a shared Docker network. Keep the ?token= part.")),
+    h("div", { class: "frow wh-top" }, h("span", {}, "Set up"), h("ol", { class: "wh-steps" },
+      steps("Sonarr", ["On File Import", "On File Upgrade", "On Rename", "On Series Delete", "On Episode File Delete"]),
+      steps("Radarr", ["On File Import", "On File Upgrade", "On Rename", "On Movie Delete", "On Movie File Delete"]))),
+    h("div", { class: "frow" }, h("span"), h("div", { class: "hint" },
+      "A brand new title needs Silo to scan it first, so Placarrd checks again after 2, 10 and 30 minutes if it isn't on Silo yet. Nothing is uploaded until you've pressed Apply to Silo once.")),
+    h("div", { class: "frow wh-top" }, h("span", {}, "Recent"), h("div", {}, log,
+      h("div", { style: "display:flex;gap:10px;margin-top:8px" }, h("button", { class: "btn ghost", onclick: loadLog }, "Refresh"), fresh))));
+  return secEl;
 }
 function placeholderList() {
   // what's on Silo as a placeholder right now, and a way to take them all down
