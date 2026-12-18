@@ -20,7 +20,7 @@ import logging
 import time
 from datetime import date, datetime, timezone
 
-from . import languages, lists, missing as missing_titles, store
+from . import languages, lists, missing as missing_titles, posters, store
 from .templating import check
 
 log = logging.getLogger("placarrd")
@@ -102,6 +102,7 @@ def normalise(col: dict) -> dict:
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
     c["missing"] = missing_titles.defaults(c.get("missing"))
     c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
+    c["poster"] = c.get("poster") if c.get("poster") in posters.MODES else "auto"
     c["languages_mode"] = "not" if c.get("languages_mode") == "not" else "only"
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
         c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
@@ -464,6 +465,26 @@ class Sync:
             self.resolver.save()
         return self.counts
 
+    def _sync_poster(self, col: dict, sid: str, key: str, title: str, created: bool) -> None:
+        """Give the Silo collection its poster: generated, uploaded, or Silo's own. Sent only when it changes."""
+        if self.dry or not sid:
+            return
+        prev = (self.state.get(key) or {}).get("poster_sig")
+        try:
+            want = posters.for_collection(col, title, key)
+            if want is None:
+                if prev and not created:
+                    self.silo.clear_collection_poster(sid)
+                    self._note(key, poster_sig=None)
+                return
+            data, sig = want
+            if created or sig != prev:
+                self.silo.set_collection_poster(sid, data)
+                self._note(key, poster_sig=sig)
+        except Exception as e:  # a poster problem shouldn't fail the collection
+            log.warning("collection %s poster: %s", title, e)
+            self.say(f"Collection {title}: couldn't set its poster ({e})")
+
     def _note(self, key: str, **kw) -> None:
         if self.dry:
             return
@@ -647,9 +668,9 @@ class Sync:
                 self.silo.remove_member(sid, item)
                 changed = True
         have = [i for i in current if i in want]
-        for item in ids:
+        for pos, item in enumerate(ids):
             if item not in have:
-                self.silo.add_member(sid, item)
+                self.silo.add_member(sid, item, pos)
                 have.append(item)
                 changed = True
         if ids and have != ids:
@@ -657,6 +678,7 @@ class Sync:
             changed = True
         if rows:
             self._sync_rows(col, sid, libs, vis == "visible")
+        self._sync_poster(col, sid, key, title, created)
         if created:
             self.counts["created"] += 1
             self.say(f"Collection {title}: created on Silo with {len(ids)} title{'' if len(ids) == 1 else 's'}")
@@ -665,6 +687,10 @@ class Sync:
             self.say(f"Collection {title}: now {len(ids)} title{'' if len(ids) == 1 else 's'}")
         else:
             self.counts["unchanged"] += 1
+        if not ids:  # say why it's empty, rather than leave an empty shelf unexplained
+            self.say(f"Collection {title}: no titles on Silo match" + (
+                f" ({len(missing)} on the list aren't on Silo yet)" if missing else
+                " (check its rules, language and libraries)" if missing is None else ""))
         self._note(key, count=len(ids), silo_id=sid, synced=datetime.now(timezone.utc).isoformat(), **extra)
 
     def _sync_list(self, col: dict, found: dict | None) -> None:
@@ -715,6 +741,7 @@ class Sync:
         elif not created:
             self.counts["unchanged"] += 1
         self._sync_rows(col, str(found["id"]), [str(x) for x in found.get("library_ids") or []] or self.library_ids_for(col, [], None), vis == "visible")
+        self._sync_poster(col, str(found["id"]), col["id"], col["name"], created)
         self._note(col["id"], silo_id=str(found.get("id") or ""), sig=sig, count=found.get("item_count"),
                    synced=datetime.now(timezone.utc).isoformat(),
                    **({"error": found["last_sync_message"]} if found.get("last_sync_status") == "failed" and found.get("last_sync_message") else {}))
