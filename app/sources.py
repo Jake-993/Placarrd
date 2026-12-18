@@ -102,6 +102,11 @@ FIELDS = {
         ("placeholder.release_in", "Days until it comes out", "days_in", "both", 12),
         ("placeholder.release_label", "How it comes out (On digital, In cinemas, Premieres)", "text", "both", "On digital"),
     ],
+    "api": [  # labels other programs put on a title through the API (app/labels.py)
+        ("api.labels", "Labels set through the API", "list", "both", ["requested"]),
+        ("api.text", "Text of the newest label", "text", "both", "Requested by Sam"),
+        ("api.expires_in", "Days until a label expires", "days_in", "both", 3),
+    ],
 }
 TYPES = {k: t for group in FIELDS.values() for (k, _, t, _, _) in group}
 SAMPLES = {k: s for group in FIELDS.values() for (k, _, _, _, s) in group}
