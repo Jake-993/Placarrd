@@ -136,7 +136,7 @@ class Silo:
     # ---- server collections (only ever touches the ones tagged as Placarrd's) ----
     def _call(self, method: str, path: str, ok404: bool = False, **kw):
         headers = kw.pop("headers", {})
-        if method in ("PATCH", "DELETE") or path.endswith("/items/order"):
+        if method in ("PATCH", "DELETE") or (method == "PUT" and path.split("?")[0].endswith("/order")):
             headers.setdefault("If-Match", "*")  # Placarrd owns these collections: overwrite deliberately
         r = self.s.request(method, self._abs(path), headers=headers, timeout=kw.pop("timeout", TIMEOUT), **kw)
         if ok404 and r.status_code == 404:
@@ -196,3 +196,28 @@ class Silo:
         """kind: tmdb (a chart preset), tmdb-list or mdblist. Silo keeps these in sync itself."""
         res = self._call("POST", f"/api/v2/admin/collections/import/{kind}", json=body, timeout=90) or {}
         return res.get("collection") or res
+
+    # ---- Home and library page rows ("sections") ----
+    @staticmethod
+    def _scope(scope: str, library_id: str | None) -> dict:
+        return {"scope": scope, **({"library_id": library_id} if scope == "library" and library_id else {})}
+
+    def sections(self, scope: str = "home", library_id: str | None = None) -> list[dict]:
+        data = self._call("GET", "/api/v2/admin/sections", params=self._scope(scope, library_id)) or {}
+        return data.get("items") or []
+
+    def create_section(self, body: dict) -> dict:
+        return self._call("POST", "/api/v2/admin/sections", json=body)
+
+    def update_section(self, sid: str, body: dict) -> dict:
+        return self._call("PATCH", f"/api/v2/admin/sections/{sid}", json=body)
+
+    def delete_section(self, sid: str) -> None:
+        self._call("DELETE", f"/api/v2/admin/sections/{sid}", ok404=True)
+
+    def section_order(self, scope: str, library_id: str | None = None) -> list[str]:
+        data = self._call("GET", "/api/v2/admin/sections/order", params=self._scope(scope, library_id)) or {}
+        return [str(x) for x in data.get("ordered_ids") or []]
+
+    def set_section_order(self, scope: str, library_id: str | None, ids: list[str]) -> None:
+        self._call("PUT", "/api/v2/admin/sections/order", params=self._scope(scope, library_id), json={"ordered_ids": ids})
