@@ -65,6 +65,11 @@ def badge(text: str, fill: str, color: str) -> list[dict]:
     return _label("Badge", text, fill, color, {"x": 30, "y": 360, "w": 400, "h": 140}, 14, 104, 700, 20, 30)
 
 
+def plate(text: str, fill: str, color: str, y: int = 520, w: int = 620) -> list[dict]:
+    """A wider badge for longer labels such as 4K DV ATMOS or IMDB 8.1."""
+    return _label("Plate", text, fill, color, {"x": 30, "y": y, "w": w, "h": 130}, 14, 96, 700, 20, 30)
+
+
 def C(field, op, value="", value2=""):
     return {"field": field, "op": op, "value": value, "value2": value2}
 
@@ -135,8 +140,17 @@ def default_overlays() -> list[dict]:
         ov("New on Silo", "Tag", "both", [C("silo.added_ago", "lte", 7)], tag("New", AMBER, INK)),
         ov("Recently released", "Tag", "both", [C("silo.released_ago", "lte", 60)], tag("Fresh", BONE, INK), enabled=False),
         # ---- small badge ------------------------------------------------------
+        # off by default: Silo's own card badges can show quality and ratings live
+        ov("Quality", "Badge", "both", [C("silo.resolution", "gte", 2160), C("silo.hdr", "exists"), C("silo.atmos", "true")],
+           plate("{silo.format}", INK, BONE, y=360), match="any", enabled=False,
+           sample={"silo.format": "4K DV Atmos", "silo.resolution": 2160, "silo.hdr": "Dolby Vision", "silo.atmos": True}),
         ov("4K tag", "Badge", "both", [C("radarr.tags", "contains", "4k"), C("sonarr.tags", "contains", "4k")],
            badge("4K", BONE, INK), match="any"),
+        # ---- ratings, below the badge -------------------------------------------
+        ov("IMDb rating", "Rating", "both", [C("silo.rating_imdb", "gte", 7.5)],
+           plate("IMDb {silo.rating_imdb}", "#F5C518", INK), enabled=False, sample={"silo.rating_imdb": 8.1}),
+        ov("Rotten Tomatoes", "Rating", "both", [C("silo.rating_rt_critic", "gte", 75)],
+           plate("RT {silo.rating_rt_critic}%", RED, BONE), enabled=False, sample={"silo.rating_rt_critic": 94}),
     ])
 
 

@@ -12,7 +12,7 @@ All of them are optional. Titles are matched across services by TMDB, TVDB and I
 
 | Source | Gives you |
 |---|---|
-| **Silo** | Titles, posters, date added, release date, genres, ratings (IMDb, TMDB, Rotten Tomatoes), content rating, studios, networks |
+| **Silo** | Titles, posters, date added, release date, genres, ratings (IMDb, TMDB, Rotten Tomatoes), content rating, studios, networks, and quality from the files themselves (resolution, HDR, Dolby Vision, Atmos, audio, codec) |
 | **Sonarr** | Premieres, finales, next and latest episodes, status, network, genres, **tags** |
 | **Radarr** | Digital, physical and cinema release dates, date added, quality and resolution, studio, **tags** |
 | **Maintainerr** | Days until a title is deleted, and which collection it's in |
