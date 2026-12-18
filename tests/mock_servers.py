@@ -309,5 +309,33 @@ def one_series(sid: int):
 def episodes(seriesId: int):
     return [e for e in calendar() if e["seriesId"] == seriesId]
 
+# ---- list sources (base addresses point here in tests: trakt base_url, seerr url)
+def _tmovie(i, tmdb=None):
+    return {"title": MOVIES[i][0] if i < len(MOVIES) else f"Elsewhere {i}", "year": 2021 + i % 5, "ids": {"tmdb": tmdb or 5000 + i}}
+
+@app.get("/trakt/movies/{chart}")
+def trakt_movies(chart: str, page: int = 1):
+    if page > 1: return []
+    picks = [(2, None), (90, 7001), (0, None), (91, 7002), (4, None), (92, 7003), (5, None)]
+    return [{"watchers": 50 - k, "movie": _tmovie(i, t)} for k, (i, t) in enumerate(picks)]
+
+@app.get("/trakt/shows/{chart}")
+def trakt_shows(chart: str, page: int = 1):
+    if page > 1: return []
+    return [{"watchers": 40 - k, "show": {"title": SHOWS[i][0] if i < len(SHOWS) else f"Elsewhere show {i}", "year": 2020,
+             "ids": {"tvdb": 1000 + i, "tmdb": 3000 + i}}} for k, i in enumerate([1, 80, 5, 3, 81])]
+
+@app.get("/seerr/api/v1/request")
+def seerr_requests(skip: int = 0, take: int = 20):
+    people = [{"id": 1, "displayName": "Sam"}, {"id": 2, "displayName": "Alex"}, {"id": 3, "username": "jo"}]
+    reqs = [(0, "movie", 5001, None), (1, "tv", 3002, 1002), (0, "tv", 3006, 1006), (2, "movie", 5003, None),
+            (1, "movie", 7100, None), (0, "movie", 5005, None), (2, "tv", 3009, 1009), (1, "tv", 3999, 1999)]
+    res = [{"id": k, "status": 2, "type": t, "media": {"tmdbId": tm, "tvdbId": tv, "mediaType": t}, "requestedBy": people[p]}
+           for k, (p, t, tm, tv) in enumerate(reqs)]
+    return {"pageInfo": {"pages": 1, "pageSize": take, "results": len(res), "page": 1}, "results": res[skip:skip + take]}
+
+@app.get("/seerr/api/v1/request/count")
+def seerr_count(): return {"total": 8}
+
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 9100, log_level="warning")

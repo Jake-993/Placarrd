@@ -16,10 +16,15 @@ All of them are optional. Titles are matched across services by TMDB, TVDB and I
 | **Sonarr** | Premieres, finales, next and latest episodes, status, network, genres, **tags** |
 | **Radarr** | Digital, physical and cinema release dates, date added, quality and resolution, studio, **tags** |
 | **Maintainerr** | Days until a title is deleted, and which collection it's in |
-| **Tautulli** | Plex plays, viewers and most-watched rank over a window you set |
-| **Tracearr** | Plays, viewers, rank and last watched, across Plex, Jellyfin, Emby and Silo |
+| **Tautulli** | Plays, viewers and most-watched rank over a window you set, from Tautulli's history |
+| **Tracearr** | Plays, viewers, rank and last watched, across every server Tracearr monitors, Silo included |
 | **TMDB** | Position on TMDB's daily or weekly trending list |
 | **Coming soon placeholders** | Puts titles that aren't out yet on Silo (see below) |
+| **Trakt** | Charts, public lists and watchlists for [collections](#collections) (your own client ID) |
+| **Simkl** | Trending charts for collections (your own client ID) |
+| **Seerr** | Requests for collections, everyone's or one collection per person (Overseerr and Jellyseerr work too) |
+
+Every key is your own, entered in Settings. Placarrd doesn't ship with any.
 
 ## Overlays
 
@@ -134,7 +139,7 @@ Within v1, endpoints and fields are only ever added, never renamed or removed.
 
 ## Collections
 
-Placarrd can also keep **server collections** on Silo up to date, like Agregarr does for Plex. Open **Collections**, pick one from **New** or start blank, and press **Sync to Silo** (they also sync on every scheduled run).
+Placarrd can also keep **server collections** on Silo up to date. Open **Collections**, pick one from **New** or start blank, and press **Sync to Silo** (they also sync on every scheduled run).
 
 ![Collections](screens/collections.png)
 
@@ -142,6 +147,16 @@ There are two kinds:
 
 - **Pick with rules.** The same conditions as overlays, using any value from any source, plus a sort and a maximum. For example *Most watched this month* (Tracearr or Tautulli rank), *Coming soon* (placeholders), *Leaving soon* (Maintainerr), *New seasons* and *Returning soon* (Sonarr), *Tagged in Radarr*, *Critically acclaimed* (Silo's ratings). The page previews the titles it would hold from your real library. Placarrd adds, removes and reorders titles on every run.
 - **Follow a list.** A TMDB chart (trending, popular, top rated, now playing, upcoming, airing today, on the air), a public TMDB list or an MDBList list. Placarrd creates it as a Silo synced list and Silo keeps it up to date on the schedule you choose. Private MDBList lists use the MDBList key you set in Silo (Admin → Integrations → Providers).
+  Placarrd can also read lists itself and keep a Silo collection of the titles you already have, in the list's order:
+  - **Trakt**: trending, most popular, most anticipated, most watched this week, box office, or any public list or watchlist link. Needs your Trakt client ID (trakt.tv → Settings → Your API Apps).
+  - **Simkl**: trending today, this week or this month. Needs your Simkl client ID.
+  - **Seerr**: requests (all, waiting, approved, downloading or available), either as one collection for everyone or **a collection for each person**. Put `{user}` in the name where their name goes, for example *{user}'s requests*.
+  - **IMDb**: the Top 250 movies or shows, most popular movies or shows, box office, or any public list or watchlist link. No key needed.
+  - **Letterboxd**: any public list or watchlist link. No key needed.
+
+  Lists are read again on the schedule you choose (hourly, daily or weekly). If a read fails, the last good copy is used. The preview shows which titles are on Silo and which aren't.
+
+  ![A Trakt list collection](screens/collection-lists.png)
 
 For each collection you choose its libraries (or let Placarrd use the libraries its titles are in), whether it shows on the Collections tab, and whether it hides while nothing matches.
 
@@ -217,7 +232,7 @@ In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull
 - Everything lives in `/data`: `config.json`, `state.json`, `labels.json`, `originals/`. Keep that volume.
 - **Works on phones and tablets.** Below 820px wide every page turns into one scrolling column: the page tabs swipe sideways under a sticky header, the overlay and collection lists become a strip of cards, and the Designer's poster sits above its Rules and Design panels. Drag a layer with a finger; swipe anywhere else on the poster to scroll.
 - Silo's API is young. If your build uses a different auth header for API keys, set **Auth header** and **Auth prefix** in Settings.
-- Tautulli only sees Plex. If you watch on Silo, use Tracearr for watch stats, since it monitors Silo directly.
+- Tautulli doesn't see plays on Silo. If you watch on Silo, use Tracearr for watch stats, since it monitors Silo directly.
 - The Maintainerr and Tracearr readers handle a few response shapes, because neither documents its full format publicly. If **Save and test** connects but reports 0 titles, open an issue with a sample response.
 
 ## Development
