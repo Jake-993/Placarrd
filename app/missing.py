@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 
 from . import languages, store
 from .sources import _session
@@ -125,11 +126,21 @@ def _best(found, e: dict) -> dict | None:
     return None
 
 
-def _released(kind: str, f: dict) -> bool:
-    """Is there something to download yet? Radarr: released (or marked available); Sonarr: not still upcoming."""
-    if kind == "movie":
-        return bool(f.get("isAvailable")) or str(f.get("status") or "released").lower() == "released"
-    return str(f.get("status") or "").lower() != "upcoming"
+def _out_date(kind: str, f: dict) -> str | None:
+    """When it can be watched at home: a movie's digital release, a show's first air date."""
+    return (f.get("digitalRelease") if kind == "movie" else f.get("firstAired")) or None
+
+
+def is_out(got: dict, now: float | None = None) -> bool:
+    """Out at home yet? Movies follow the digital release date; no date means not out."""
+    when = got.get("out_at")
+    if not when:
+        return False
+    try:
+        t = datetime.fromisoformat(str(when).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return t <= (now or time.time())
 
 
 def entry_key(e: dict) -> str:
@@ -159,6 +170,8 @@ class Resolver:
         """{kind, id, title, year, ids, in_arr, found} for a list entry, or None if it can't be found (yet)."""
         key = entry_key(e)
         hit = self.cache.get(key)
+        if hit and hit.get("found") and "out_at" not in hit and self.budget > 0:
+            hit = None  # remembered before release dates were kept: look it up again
         if hit and (hit.get("found") or time.time() - hit.get("at", 0) < LOOKUP_RETRY):
             return hit if hit.get("found") else None
         kinds = [e["kind"]] if e.get("kind") else ["movie", "series"]
@@ -183,7 +196,7 @@ class Resolver:
                     from .languages import code
                     out = {"found": True, "at": time.time(), "kind": kind, "id": str(ident), "title": f.get("title"),
                            "year": f.get("year"), "ids": ids, "in_arr": bool(f.get("id")), "lookup": f,
-                           "language": code(f.get("originalLanguage")), "released": _released(kind, f)}
+                           "language": code(f.get("originalLanguage")), "out_at": _out_date(kind, f)}
                     break
         self.cache[key] = out
         self.changed = True
@@ -242,10 +255,10 @@ def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, sa
 
 def arriving(m: dict, got: dict, grabbed_at: float | None, now: float | None = None) -> bool:
     """Should this title download soon anyway, so a placeholder would only be replaced in minutes?
-    Yes when Placarrd adds and searches for missing titles, the title is out, and Placarrd either
+    Yes when Placarrd adds and searches for missing titles, the title is out (digital release passed), and Placarrd either
     adds it this run or a later one, or added it less than GRAB_GRACE ago. Titles that aren't out
     yet, or are still missing after the grace time, get a placeholder."""
-    if not (m["grab"] and m["search"] and got.get("released", True)):
+    if not (m["grab"] and m["search"] and is_out(got, now)):
         return False
     if grabbed_at:
         return (now or time.time()) - grabbed_at < GRAB_GRACE
