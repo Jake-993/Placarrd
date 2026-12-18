@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 
-from . import collections, engine, store
+from . import collections, engine, posters, store
 
 router = APIRouter(prefix="/collections", tags=["Collections"])
 
@@ -251,6 +251,46 @@ def delete_collection(cid: str):
     if not any(c["id"] == cid for c in cols):
         raise HTTPException(404, "No such collection")
     _save([c for c in cols if c["id"] != cid])
+    posters.remove_custom(cid)
+    return {"ok": True}
+
+
+@router.get("/{cid}/poster", summary="The poster this collection gets on Silo (JPEG)",
+            response_class=Response, responses={200: {"content": {"image/jpeg": {}}}},
+            description="kind=auto shows the generated Placarrd poster (name= previews another name), kind=custom "
+                        "the uploaded one (404 if none). Without kind: what its poster setting would send.")
+def get_poster(cid: str, kind: str | None = None, name: str | None = None):
+    col = next((c for c in store.load_config().get("collections") or [] if c["id"] == cid), {"id": cid, "name": name or "Collection"})
+    if kind == "custom" or (kind is None and col.get("poster") == "custom"):
+        data = posters.custom(cid)
+        if data is None:
+            if kind == "custom":
+                raise HTTPException(404, "No poster uploaded for this collection")
+        else:
+            return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(posters.generate(name or col.get("name") or "Collection"), media_type="image/jpeg",
+                    headers={"Cache-Control": "max-age=3600"})
+
+
+@router.get("/{cid}/poster/info", summary="Whether this collection has an uploaded poster")
+def poster_info(cid: str):
+    return {"uploaded": posters.custom_path(cid).exists(), "modes": list(posters.MODES)}
+
+
+@router.put("/{cid}/poster", summary="Upload a poster for this collection (JPEG, PNG or WebP, up to 10 MB)",
+            description="Cropped to 2:3 at 1000x1500. Set the collection's poster to \"custom\" to use it; "
+                        "it goes to Silo at the next sync.")
+async def upload_poster(cid: str, image: UploadFile = File(...)):
+    try:
+        sig = posters.save_custom(cid, await image.read(posters.MAX_UPLOAD + 1))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "hash": sig}
+
+
+@router.delete("/{cid}/poster", summary="Remove this collection's uploaded poster")
+def delete_poster(cid: str):
+    posters.remove_custom(cid)
     return {"ok": True}
 
 

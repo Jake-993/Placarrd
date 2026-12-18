@@ -1483,10 +1483,10 @@ function drawConn(r, names) {
   let t;
   wrap.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") return; clearTimeout(t); $$(".menu").forEach((m) => m !== pop && m.classList.toggle("open", false)); pop.classList.toggle("open", true); });
   wrap.addEventListener("pointerleave", (e) => { if (e.pointerType !== "mouse") return; t = setTimeout(() => pop.classList.toggle("open", false), 150); });
-  box.replaceChildren(wrap,
+  box.replaceChildren(...[wrap,
     ...(good ? bad.map((x) => h("a", { class: "conn-bad" + (bad.length > 1 ? " named" : ""), href: `/settings/${x.key}`, title: `${x.name}: ${why(x)}` }, h("i"), x.name)) : []),
     // on a phone, two or more failing services share one chip that opens the list
-    good && bad.length > 1 ? h("button", { class: "conn-bad conn-badn", type: "button", onclick: (e) => { e.stopPropagation(); pop.classList.toggle("open"); } }, h("i"), `${bad.length} failing`) : null);
+    good && bad.length > 1 ? h("button", { class: "conn-bad conn-badn", type: "button", onclick: (e) => { e.stopPropagation(); pop.classList.toggle("open"); } }, h("i"), `${bad.length} failing`) : null].filter(Boolean));
 }
 
 /* ------------------------------------------------------------ setup wizard */
