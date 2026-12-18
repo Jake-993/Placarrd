@@ -372,7 +372,7 @@ def test(cfg: dict) -> dict:
     if not _arr(cfg, "radarr") and not _arr(cfg, "sonarr"):
         return {"ok": False, "detail": "Needs Radarr or Sonarr set up first"}
     roots = _roots(c)
-    for kind, on, name in (("movie", c.get("movies", True), "Movies"), ("series", c.get("shows", True), "Shows")):
+    for kind, on, name in (("movie", c.get("movies", True), "Movies placeholder"), ("series", c.get("shows", True), "Shows placeholder")):
         if not on:
             continue
         r = roots[kind]
