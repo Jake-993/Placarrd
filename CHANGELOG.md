@@ -8,6 +8,11 @@ version number (see [RELEASING.md](RELEASING.md)).
 ## Unreleased
 
 ### Added
+- Collections can have a row on Silo's Home and on their library pages, with a name, a size and
+  the hero banner. A Rows on Silo tab shows every row on each page, Silo's own included, and saves
+  a new order on Silo as soon as you drag one. (#13)
+- Collections can show only between dates each year or on certain weekdays; outside them the
+  collection is hidden and its rows are switched off. (#13)
 - Public REST API at `/api/v1`, protected by an API key (Settings → API, or `PLACARRD_API_KEY`), covering
   overlays, library, runs, settings, placeholders, webhooks, images, collections and backups. Interactive docs at
   `/api/docs`, OpenAPI spec at `/api/v1/openapi.json`, and `/api/v1/health` for uptime checks.

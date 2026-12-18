@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from . import store
 from .templating import check
@@ -49,6 +49,21 @@ def normalise(col: dict) -> dict:
     c["show_in_tab"] = c.get("show_in_tab", True) is not False
     c["hide_empty"] = c.get("hide_empty", True) is not False
     c["description"] = str(c.get("description") or "")[:1000]
+    rows = c.get("rows") if isinstance(c.get("rows"), dict) else {}
+    try:
+        size = max(1, min(int(rows.get("size") or 20), 500))
+    except (TypeError, ValueError):
+        size = 20
+    c["rows"] = {"home": rows.get("home") is True, "library_pages": rows.get("library_pages") is True,
+                 "hero": rows.get("hero") is True, "size": size, "title": str(rows.get("title") or "")[:200]}
+    win = c.get("window") if isinstance(c.get("window"), dict) else {}
+    ranges = []
+    for r in win.get("ranges") or []:
+        if isinstance(r, dict) and _day(r.get("start")) and _day(r.get("end")):
+            ranges.append({"start": str(r["start"]).strip(), "end": str(r["end"]).strip()})
+    days = sorted({int(d) for d in win.get("days") or [] if str(d).isdigit() and 0 <= int(d) <= 6})
+    c["window"] = {"mode": win.get("mode") if win.get("mode") in ("always", "dates", "weekdays") else "always",
+                   "ranges": ranges, "days": days}
     lst = c.get("list") if isinstance(c.get("list"), dict) else {}
     provider = lst.get("provider") if lst.get("provider") in ("tmdb", "tmdb-list", "mdblist") else "tmdb"
     c["list"] = {"provider": provider, "preset": lst.get("preset") if lst.get("preset") in TMDB_PRESETS else "trending",
@@ -56,6 +71,31 @@ def normalise(col: dict) -> dict:
                  "time_window": "week" if lst.get("time_window") == "week" else "day",
                  "url": str(lst.get("url") or "").strip(), "schedule": str(lst.get("schedule") or "daily")}
     return c
+
+
+def _day(text) -> tuple[int, int] | None:
+    """'05-12' (5 December) → (12, 5), as (month, day) so it sorts through the year."""
+    try:
+        d, m = (int(x) for x in str(text).strip().split("-"))
+        date(2024, m, d)  # a leap year, so 29-02 is allowed
+        return m, d
+    except (TypeError, ValueError):
+        return None
+
+
+def active(col: dict, today: date) -> bool:
+    """Whether a collection's date or weekday window is open today."""
+    w = col["window"]
+    if w["mode"] == "weekdays":
+        return today.weekday() in w["days"]
+    if w["mode"] == "dates":
+        md = (today.month, today.day)
+        for r in w["ranges"]:
+            a, b = _day(r["start"]), _day(r["end"])
+            if (a <= md <= b) if a <= b else (md >= a or md <= b):  # a range can run over New Year
+                return True
+        return False
+    return True
 
 
 def starters() -> list[dict]:
@@ -168,6 +208,9 @@ class Sync:
         self.state = load_state()
         self.counts = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "failed": 0}
         self._libraries = None
+        self._sections = {}
+        from .sources import safe_zone
+        self.today = datetime.now(safe_zone(cfg.get("timezone"))).date()
 
     def libraries(self) -> list[dict]:
         if self._libraries is None:
@@ -215,7 +258,7 @@ class Sync:
                 continue
             found = by_key.get(col["id"]) or []
             for extra in found[1:]:  # a duplicate from an interrupted run
-                self._remove(extra, col["id"])
+                self._remove(extra, col["id"], drop_rows=False)
             try:
                 if col["kind"] == "list":
                     self._sync_list(col, found[0] if found else None)
@@ -241,11 +284,18 @@ class Sync:
             entry.pop("error", None)
         entry["checked"] = datetime.now(timezone.utc).isoformat()
 
-    def _remove(self, silo_col: dict, key: str) -> None:
+    def _remove(self, silo_col: dict, key: str, drop_rows: bool = True) -> None:
         title = silo_col.get("title") or key
         if self.dry:
             self.say(f"Collection {title}: would be removed from Silo")
             return
+        if drop_rows:  # Silo won't delete a collection a row still shows, so our rows go first
+            for sec_id in ((self.state.get(key) or {}).get("rows") or {}).values():
+                try:
+                    self.silo.delete_section(str(sec_id))
+                except Exception as e:
+                    self.say(f"Collection {title}: couldn't remove a row ({e})")
+            (self.state.get(key) or {}).pop("rows", None)
         try:
             self.silo.delete_collection(str(silo_col["id"]))
             self.counts["removed"] += 1
@@ -263,9 +313,59 @@ class Sync:
             self.say(f"Collection {title}: couldn't remove it ({e})")
 
     def _visibility(self, col: dict, count: int) -> str:
-        if not col["show_in_tab"] or (count == 0 and col["hide_empty"]):
+        if not active(col, self.today) or (count == 0 and col["hide_empty"] and col["kind"] == "rules"):
             return "hidden"
+        if not col["show_in_tab"] and not (col["rows"]["home"] or col["rows"]["library_pages"]):
+            return "hidden"  # a row can't show a hidden collection, so rows keep it visible
         return "visible"
+
+    def _section(self, scope: str, lib: str | None, sec_id) -> dict | None:
+        key = (scope, lib)
+        if key not in self._sections:
+            self._sections[key] = {str(x.get("id")): x for x in self.silo.sections(scope, lib)}
+        return self._sections[key].get(str(sec_id)) if sec_id else None
+
+    def _sync_rows(self, col: dict, sid: str, libs: list[str], live: bool) -> None:
+        """One row per page asked for: Home and/or each of the collection's library pages."""
+        r = col["rows"]
+        want = {}
+        if r["home"]:
+            want["home"] = ("home", None)
+        if r["library_pages"]:
+            for lib in libs:
+                want[f"lib:{lib}"] = ("library", lib)
+        entry = self.state.setdefault(col["id"], {}) if not self.dry else {}
+        prev = dict((self.state.get(col["id"]) or {}).get("rows") or {})
+        if self.dry:
+            if want:
+                self.say(f"Collection {col['name']}: rows on " + ", ".join("Home" if k == "home" else f"library {k[4:]}" for k in want)
+                         + ("" if live else " (switched off for now)"))
+            return
+        out = {}
+        for key, (scope, lib) in want.items():
+            body = {"title": r["title"] or col["name"], "enabled": live, "featured": bool(r["hero"] and live),
+                    "item_limit": r["size"]}
+            found = self._section(scope, lib, prev.get(key))
+            if found:
+                patch = {k: v for k, v in body.items() if found.get(k) != v}
+                if str((found.get("config") or {}).get("library_collection_id") or "") != sid:
+                    patch["config"] = {"library_collection_id": sid}
+                if patch:
+                    self.silo.update_section(str(found["id"]), patch)
+                out[key] = str(found["id"])
+            else:
+                made = self.silo.create_section({**body, "section_type": "collection", "scope": scope,
+                                                 **({"library_id": lib} if lib else {}),
+                                                 "config": {"library_collection_id": sid}})
+                out[key] = str(made["id"])
+                self.say(f"Collection {col['name']}: added a row on " + ("Home" if scope == "home" else "its library page"))
+        for key, sec_id in prev.items():
+            if key not in want:
+                self.silo.delete_section(str(sec_id))
+        if out:
+            entry["rows"] = out
+        else:
+            entry.pop("rows", None)
 
     def _sync_rules(self, col: dict, found: dict | None) -> None:
         members = pick(col, self.rows)
@@ -279,6 +379,7 @@ class Sync:
         libs = self.library_ids_for(col, members, found)
         if self.dry:
             self.say(f"Collection {col['name']}: would hold {len(ids)} titles" + (" (hidden)" if vis == "hidden" else ""))
+            self._sync_rows(col, "", libs, vis == "visible")
             return
         changed = created = False
         if not found:
@@ -317,6 +418,7 @@ class Sync:
         if ids and have != ids:
             self.silo.order_members(sid, ids)
             changed = True
+        self._sync_rows(col, sid, libs, vis == "visible")
         if created:
             self.counts["created"] += 1
             self.say(f"Collection {col['name']}: created on Silo with {len(ids)} titles")
@@ -359,7 +461,7 @@ class Sync:
             created = True
         else:
             created = False
-        vis = "visible" if col["show_in_tab"] else "hidden"
+        vis = self._visibility(col, 1)
         patch = {}
         if found.get("title") != col["name"]:
             patch["title"] = col["name"]
@@ -372,6 +474,7 @@ class Sync:
             self.counts["updated"] += 1
         elif not created:
             self.counts["unchanged"] += 1
+        self._sync_rows(col, str(found["id"]), [str(x) for x in found.get("library_ids") or []] or self.library_ids_for(col, [], None), vis == "visible")
         self._note(col["id"], silo_id=str(found.get("id") or ""), sig=sig, count=found.get("item_count"),
                    synced=datetime.now(timezone.utc).isoformat(),
                    **({"error": found["last_sync_message"]} if found.get("last_sync_status") == "failed" and found.get("last_sync_message") else {}))
