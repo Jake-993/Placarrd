@@ -33,6 +33,7 @@ class FakeSilo:
         self.cols = {}
         self.members = {}
         self.calls = []
+        self.posters = {}
         self.in_use = set()
         self.n = 0
 
@@ -66,8 +67,18 @@ class FakeSilo:
     def collection_members(self, cid):
         return list(self.members[cid])
 
-    def add_member(self, cid, item):
-        self.members[cid].append(item)
+    def add_member(self, cid, item, position):
+        assert isinstance(position, int)
+        self.members[cid].insert(position, item)
+
+    def set_collection_poster(self, cid, jpeg):
+        assert jpeg[:2] == b"\xff\xd8"
+        self.posters[cid] = jpeg
+        self.calls.append(("poster", cid))
+
+    def clear_collection_poster(self, cid):
+        self.posters.pop(cid, None)
+        self.calls.append(("clear poster", cid))
 
     def remove_member(self, cid, item):
         self.members[cid].remove(item)
@@ -328,3 +339,68 @@ def test_lists_signed_with_the_old_named_schedule_are_not_reimported():
     collections.save_state(st)
     run(silo, [{**trending, "list": {**trending["list"], "schedule": "weekly"}}])
     assert list(silo.cols) == [sid]
+
+
+def test_titles_are_added_with_a_position():
+    from app.clients import Silo
+    sent = []
+
+    class R:
+        ok, status_code, content, headers = True, 204, b"", {}
+
+    s = Silo("http://silo", "k")
+    s.s.request = lambda method, url, **kw: sent.append((method, url, kw.get("json"), kw.get("files"))) or R()
+    s.add_member("7", "movie-tmdb-1", 3)
+    s.set_collection_poster("7", b"\xff\xd8jpeg")
+    assert sent[0][0] == "PUT" and sent[0][2] == {"position": 3}
+    assert sent[1][1].endswith("/api/v2/admin/collections/7/poster") and sent[1][3]["image"][2] == "image/jpeg"
+
+
+def test_collections_get_a_generated_poster_once_and_again_on_rename():
+    silo = FakeSilo()
+    col = most_watched()
+    run(silo, [col])
+    (sid, _), = silo.cols.items()
+    assert sid in silo.posters and silo.calls.count(("poster", sid)) == 1
+    run(silo, [col])
+    assert silo.calls.count(("poster", sid)) == 1  # unchanged: not sent again
+    run(silo, [{**col, "name": "Watched a lot"}])
+    assert silo.calls.count(("poster", sid)) == 2
+    run(silo, [{**col, "name": "Watched a lot", "poster": "silo"}])
+    assert sid not in silo.posters and ("clear poster", sid) in silo.calls
+
+
+def test_uploaded_posters_are_used_and_cropped(tmp_path):
+    import io
+    from PIL import Image
+    from app import posters
+    buf = io.BytesIO()
+    Image.new("RGB", (1600, 900), (200, 30, 30)).save(buf, "PNG")
+    posters.save_custom("mw", buf.getvalue())
+    im = Image.open(io.BytesIO(posters.custom("mw")))
+    assert im.size == (1000, 1500)
+    silo = FakeSilo()
+    run(silo, [{**most_watched(), "poster": "custom"}])
+    (sid, _), = silo.cols.items()
+    assert silo.posters[sid] == posters.custom("mw")
+    with pytest.raises(ValueError):
+        posters.save_custom("mw", b"not an image")
+
+
+def test_poster_endpoints():
+    import io
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from app import main
+    c = TestClient(main.app)
+    r = c.get("/api/collections/new1/poster?kind=auto&name=Christmas")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert c.get("/api/collections/new1/poster?kind=custom").status_code == 404
+    buf = io.BytesIO()
+    Image.new("RGB", (500, 750)).save(buf, "PNG")
+    assert c.put("/api/collections/new1/poster", files={"image": ("p.png", buf.getvalue(), "image/png")}).json()["ok"]
+    assert c.get("/api/collections/new1/poster?kind=custom").status_code == 200
+    assert c.put("/api/collections/new1/poster", files={"image": ("p.txt", b"hello", "text/plain")}).status_code == 400
+    assert c.get("/api/collections/new1/poster/info").json()["uploaded"] is True
+    c.delete("/api/collections/new1/poster")
+    assert c.get("/api/collections/new1/poster?kind=custom").status_code == 404
