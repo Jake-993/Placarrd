@@ -5,4 +5,5 @@ requests==2.32.*
 pillow==11.*
 numpy==2.*
 cairocffi==1.7.*
-yt-dlp>=2025.1
+yt-dlp[default]>=2026.11  # [default] brings the EJS scripts YouTube now needs
+deno>=2.3  # JavaScript runtime yt-dlp uses for YouTube
