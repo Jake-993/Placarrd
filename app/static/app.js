@@ -1739,6 +1739,8 @@ function show(view) {
   if (view === "activity") poll();
   if (view === "settings") drawSettings();
   if (view === "designer") requestAnimationFrame(drawUI);
+  S.view = view;
+  if (view === "collections") openCollections();
 }
 
 async function init() {
@@ -1794,6 +1796,7 @@ async function init() {
   });
 
   drawNewMenu();
+  initCollections();
   watchRun();
   loadAssets();
   await loadSources();

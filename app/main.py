@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import collections, engine, placeholders, store, webhooks
+from . import collections, collections_api, engine, placeholders, store, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -469,14 +469,7 @@ def webhook_new_token():
 
 
 # ---------------------------------------------------------------- collections
-@app.get("/api/collections/starters")
-def collection_starters():
-    return collections.starters()
-
-
-@app.get("/api/collections/status")
-def collection_status():
-    return collections.load_state()
+app.include_router(collections_api.router, prefix="/api")
 
 
 @app.get("/api/silo/libraries")
@@ -493,27 +486,6 @@ def silo_libraries():
         raise HTTPException(502, f"Couldn't read Silo's libraries: {engine.short_error(e)}")
     _cache["libraries"] = (time.time(), libs)
     return libs
-
-
-class PreviewReq(BaseModel):
-    collection: dict
-
-
-@app.post("/api/collections/preview")
-def collection_preview(req: PreviewReq):
-    rows = _plan()
-    got = collections.pick(req.collection, rows)
-    return {"count": len(got), "items": [{"content_id": r["content_id"], "title": r["title"], "year": r["year"],
-                                          "kind": r["kind"]} for r in got[:200]]}
-
-
-@app.post("/api/collections/sync")
-def collection_sync(req: RunReq, bg: BackgroundTasks):
-    if engine.RUN["running"]:
-        raise HTTPException(409, "already running")
-    _cache.pop("plan", None)
-    bg.add_task(engine.run_collections, req.dry)
-    return {"ok": True}
 
 
 @app.get("/api/run")
