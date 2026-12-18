@@ -295,6 +295,49 @@ def calendar():
                         "hasFile": rest[0] if rest else False, "finaleType": rest[1] if len(rest) > 1 else None})
     return out
 
+# ---- Radarr/Sonarr lookups and adds, for list collections' missing titles
+ADDED = []
+LOOKUP = {7001: "Harbour Lights", 7002: "The Glass Road", 7003: "Kestrel", 7100: "Small Hours"}
+
+@app.get("/radarr/api/v3/movie/lookup/tmdb")
+def r_lookup_tmdb(tmdbId: int):
+    m = next((m for m in movies() if m.get("tmdbId") == tmdbId), None)
+    if m: return {**m}
+    return {"title": LOOKUP.get(tmdbId, f"Movie {tmdbId}"), "year": 2025, "tmdbId": tmdbId, "images": []}
+
+@app.get("/radarr/api/v3/movie/lookup/imdb")
+def r_lookup_imdb(imdbId: str): return Response(status_code=404)
+
+@app.get("/radarr/api/v3/movie/lookup")
+def r_lookup(term: str = ""): return []
+
+@app.get("/radarr/api/v3/qualityprofile")
+@app.get("/sonarr/api/v3/qualityprofile")
+def qprofiles(): return [{"id": 4, "name": "HD-1080p"}, {"id": 6, "name": "Ultra-HD"}]
+
+@app.get("/radarr/api/v3/rootfolder")
+def r_roots(): return [{"path": "/movies", "freeSpace": 10 ** 12}]
+
+@app.get("/sonarr/api/v3/rootfolder")
+def s_roots(): return [{"path": "/tv", "freeSpace": 10 ** 12}]
+
+@app.post("/radarr/api/v3/movie")
+async def r_add(request: Request):
+    b = await request.json(); ADDED.append(("movie", b.get("title"))); return {**b, "id": 900 + len(ADDED)}
+
+@app.get("/sonarr/api/v3/series/lookup")
+def s_lookup(term: str = ""):
+    if term.startswith("tvdb:"):
+        t = int(term[5:]); return [{"title": f"Show {t}", "year": 2024, "tvdbId": t, "tmdbId": t + 2000}]
+    return []
+
+@app.post("/sonarr/api/v3/series")
+async def s_add(request: Request):
+    b = await request.json(); ADDED.append(("series", b.get("title"))); return {**b, "id": 900 + len(ADDED)}
+
+@app.get("/mock/added")
+def mock_added(): return ADDED
+
 @app.get("/radarr/api/v3/movie/{mid}")
 def movie(mid: int):
     m = next((m for m in movies() if m["id"] == mid), None)
