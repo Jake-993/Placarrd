@@ -179,11 +179,11 @@ def test_arr_options_endpoint():
 
 
 def test_missing_titles_in_other_languages_are_left_out(arr):
-    c = col(placeholders=True, grab=True)
+    c = col(placeholders=True, grab=True, search=False)  # not searched for: it still gets a placeholder
     c["languages"] = ["en"]
     got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
                          lambda s: None, missing.Resolver(CFG))
-    assert [p["id"] for p in got["placeholders"]] == ["701"] and arr.added == [("movie", "Elsewhere", True)]
+    assert [p["id"] for p in got["placeholders"]] == ["701"] and arr.added == [("movie", "Elsewhere", False)]
 
 
 def test_missing_titles_in_left_out_languages_are_skipped(arr):
@@ -192,3 +192,26 @@ def test_missing_titles_in_left_out_languages_are_skipped(arr):
     got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
                          lambda s: None, missing.Resolver(CFG))
     assert [p["id"] for p in got["placeholders"]] == ["700"]
+
+
+def test_titles_being_grabbed_skip_the_placeholder_until_the_grace_runs_out(arr, monkeypatch):
+    FakeArr.known[704] = {"kind": "movie", "title": "Not Out Yet"}
+    real = FakeArr.lookup
+    monkeypatch.setattr(FakeArr, "lookup", lambda self, e: (lambda f: f and {**f, **({"status": "announced"} if f["title"] == "Not Out Yet" else {})})(real(self, e)))
+    c = col(placeholders=True, grab=True, max_per_run=1)
+    todo = MISSING[:3] + [lists.entry("movie", tmdb=704)]
+    got = missing.handle(CFG, c, todo, {}, False, lambda _: None, missing.Resolver(CFG))
+    # Elsewhere is added this run, Third waits its turn: neither gets a placeholder.
+    # In Radarr was added by hand (no telling when it comes); Not Out Yet won't download yet.
+    assert sorted(p["id"] for p in got["placeholders"]) == ["702", "704"]
+    assert set(got["grabbed"]) == {"movie:701"}
+    # 7 hours on, Elsewhere still isn't on Silo: now it gets one
+    old = {k: v - 7 * 3600 for k, v in got["grabbed"].items()}
+    got = missing.handle(CFG, c, todo, {"grabbed": old}, False, lambda _: None, missing.Resolver(CFG))
+    assert "701" in [p["id"] for p in got["placeholders"]] and "703" not in [p["id"] for p in got["placeholders"]]
+
+
+def test_no_search_or_no_grab_still_makes_placeholders(arr):
+    for m in ({"grab": False}, {"grab": True, "search": False}):
+        got = missing.handle(CFG, col(placeholders=True, **m), MISSING[:3], {}, False, lambda _: None, missing.Resolver(CFG))
+        assert len(got["placeholders"]) == 3
