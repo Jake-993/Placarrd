@@ -96,7 +96,7 @@ SAMPLES = {k: s for group in FIELDS.values() for (k, _, _, _, s) in group}
 SOURCES = [
     {"key": "sonarr", "name": "Sonarr", "help": "Sonarr → Settings → General → API Key.", "about": "Air dates, premieres, finales and tags for shows.",
      "settings": [("url", "Address", "text", "http://192.168.1.20:8989"), ("api_key", "API key", "secret", ""),
-                  ("require_downloaded", "Only count aired episodes you have", "bool", True)]},
+                  ("require_downloaded", "Wait for the download before “new episode” overlays", "bool", True)]},
     {"key": "radarr", "name": "Radarr", "help": "Radarr → Settings → General → API Key.", "about": "Release dates, quality, studio and tags for films.",
      "settings": [("url", "Address", "text", "http://192.168.1.20:7878"), ("api_key", "API key", "secret", "")]},
     {"key": "maintainerr", "name": "Maintainerr", "help": "Usually just the address. Add a key only if you set one in Maintainerr.", "about": "When titles in deleting collections will be removed.",
