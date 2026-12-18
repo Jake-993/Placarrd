@@ -31,7 +31,7 @@ Every key is your own, entered in Settings. Placarrd doesn't ship with any.
 An overlay is made of three parts.
 
 - **Rules.** Pick any value from any source, then a comparison (*is at most*, *is between*, *contains*, *is one of*, *has a value*…). Choose whether **all** or **any** of the conditions must match, and whether it's for movies, shows or both.
-- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a movie can show *Just added* in the corner, *#2 on the server* at the top and *4K* together. To let particular overlays in one slot show together, add them under **Shows with** in an overlay's rules (either side is enough), then line them up with **With other overlays**.
+- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a movie can show *Just added* in the corner, *#2 on the server* at the top and *4K* together. To let particular overlays in one slot show together, tick them under **Shows with** in an overlay's rules (either side is enough). Ticked overlays are also drawn with it in the designer, so you can line them up.
 - **Design.** Built from layers: text, rectangles, pills, circles, corner ribbons, bands, fades (top-to-bottom or sideways) and **your own images**, such as network logos or HDR and Dolby badges, uploaded as PNG. Everything can be dragged, resized and rotated. You can set colour, opacity, outline, font, weight, letter spacing, alignment and shrink-to-fit.
 
 Text can show any value, with optional formatting:
@@ -47,7 +47,7 @@ Back {sonarr.premiere_in|month}                              → BACK MARCH 2027
 
 Formatters: `when`, `date`, `date_long`, `month`, `weekday`, `plural:one:many`, `ordinal`, `default:text`, `join:sep`.
 
-The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it shows the other overlays that would stack with it. To line up an overlay against others, open **With other overlays** above the poster and tick any overlays from other slots, even ones this title wouldn't get. The choice only changes the preview, and Placarrd remembers it per overlay in your browser. **Final render** shows the exact image that will be uploaded.
+The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it shows the other overlays that would stack with it. It draws the overlay together with the ones ticked under **Shows with**, so you can line them up. **Final render** shows the exact image that will be uploaded.
 
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
 
