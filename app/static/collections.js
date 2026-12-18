@@ -16,6 +16,8 @@ const LIST_SOURCES = [["tmdb", "A TMDB chart"], ["tmdb-list", "A public TMDB lis
 const readByUs = (col) => col.kind === "list" && !IMPORTED.includes(col.list?.provider);
 const perUser = (col) => readByUs(col) && col.list.provider === "seerr" && col.list.preset === "per_user";
 const provMeta = (p) => S.meta.lists?.providers?.[p] || { name: p, presets: {} };
+const MISSING_DEFAULTS = { placeholders: false, label: "Not in library", max_placeholders: 50, grab: false, search: true, max_per_run: 5,
+  radarr_profile: "", radarr_root: "", sonarr_profile: "", sonarr_root: "" };
 const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top rated", now_playing: "Now playing (movies)",
   upcoming: "Upcoming (movies)", airing_today: "Airing today (shows)", on_the_air: "On the air (shows)" };
 
@@ -28,7 +30,8 @@ function newCollection(p = {}) {
     ...JSON.parse(JSON.stringify(p)),
     list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", status: "all", ...(p.list || {}) },
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "", ...(p.rows || {}) },
-    window: { mode: "always", ranges: [], days: [], ...(p.window || {}) } };
+    window: { mode: "always", ranges: [], days: [], ...(p.window || {}) },
+    missing: { ...MISSING_DEFAULTS, ...(p.missing || {}) } };
 }
 
 /* ------------------------------------------------- what a collection holds */
@@ -295,6 +298,7 @@ function drawColEditor() {
     h("div", { style: "margin-top:10px;display:grid;gap:8px" },
       tick(col, "show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo, unless a row shows it."),
       col.kind === "rules" || readByUs(col) ? tick(col, "hide_empty", "Hide it while nothing matches") : null)));
+  if (readByUs(col)) box.append(missingSection(col, tick));
   if (perUser(col)) box.append(sec("Rows", h("p", { class: "helptext" }, "Collections made for each person show on the library's Collections tab. They don't get rows of their own.")));
   else box.append(sec("Rows",
     h("div", { style: "display:grid;gap:8px" },
@@ -305,6 +309,61 @@ function drawColEditor() {
     anyRow ? h("div", { class: "row" }, h("label", {}, "Show"), colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles in the row")) : null,
     h("p", { class: "helptext" }, anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
   box.append(sec("When it shows", windowEditor(col)));
+}
+/* ---- titles on the list that aren't on Silo */
+async function loadArr(app) {
+  C.arr ||= {};
+  if (C.arr[app]) return;
+  C.arr[app] = { loading: true };
+  try { C.arr[app] = await api(`/api/collections/arr/${app}`); } catch (e) { C.arr[app] = { error: e.message }; }
+  if (S.view === "collections") drawColEditor();
+}
+function arrPickers(M, app, name) {
+  const o = C.arr?.[app];
+  if (!o || o.loading) { loadArr(app); return h("p", { class: "helptext" }, `Reading ${name}'s quality profiles…`); }
+  if (o.error) return h("p", { class: "warn" }, `${name}: ${o.error}`);
+  const sel = (key, items, label) => {
+    const x = h("select", {}, h("option", { value: "" }, `${label}: ${name}'s first`),
+      items.map(([v, t]) => h("option", { value: v, selected: String(M[key]) === String(v) }, t)));
+    x.onchange = () => { M[key] = x.value; markDirty(); };
+    return x;
+  };
+  return h("div", { class: "row" }, h("label", {}, name),
+    h("div", { class: "arr-picks" }, sel(`${app}_profile`, o.profiles.map((p) => [p.id, p.name]), "Quality"),
+      sel(`${app}_root`, o.roots.map((r) => [r.path, r.path]), "Folder")));
+}
+function missingSection(col, tick) {
+  const M = (col.missing = { ...MISSING_DEFAULTS, ...(col.missing || {}) });
+  const st = C.status[col.id] || {};
+  const ph = S.cfg.sources.placeholders || {};
+  const radarr = S.cfg.sources.radarr?.enabled, sonarr = S.cfg.sources.sonarr?.enabled;
+  const wantsMovies = col.applies !== "series", wantsShows = col.applies !== "movie";
+  const num = (key, max, after) => [colInput(M, key, { type: "number", min: 1, max, step: 1, style: "width:90px" }), h("span", { class: "why" }, after)];
+  const labels = h("datalist", { id: "missingLabels" }, ["Not in library", "Request needed", "Missing", "Wanted", "Coming to the server"].map((t) => h("option", { value: t })));
+  const out = [
+    h("p", { class: "helptext", style: "margin-top:0" }, st.missing != null
+      ? `${st.missing} title${st.missing === 1 ? "" : "s"} on the list ${st.missing === 1 ? "isn't" : "aren't"} on Silo at the last sync.` : "Titles on the list that aren't on Silo yet."),
+    h("div", { class: "tick-row" }, tick(M, "placeholders", "Add a placeholder for each one")),
+  ];
+  if (M.placeholders) {
+    if (!ph.enabled) out.push(h("p", { class: "warn" }, "Placeholders need their folders set up first: ", h("a", { href: "/settings/placeholders" }, "Settings → Coming soon"), ". Turn it on there (you can switch off its own movies and shows)."));
+    out.push(h("div", { class: "row" }, h("label", {}, "Label"), colInput(M, "label", { list: "missingLabels", placeholder: "Not in library" }), labels));
+    out.push(h("div", { class: "row" }, h("label", {}, "At most"), ...num("max_placeholders", 100, "placeholders")));
+    out.push(h("p", { class: "helptext" }, "They sit in the collection in the list's order, and go when the real title arrives or leaves the list. Overlays can show the label with the “Why it's a placeholder” value (the Not in library overlay does)."
+      + (st.placeholders ? ` ${st.placeholders.length} at the last sync.` : "")));
+  }
+  out.push(h("div", { class: "tick-row" }, tick(M, "grab", "Add them to Radarr and Sonarr")));
+  if (M.grab) {
+    const need = [wantsMovies && !radarr ? "Radarr" : null, wantsShows && !sonarr ? "Sonarr" : null].filter(Boolean);
+    if (need.length) out.push(h("p", { class: "warn" }, `${need.join(" and ")} ${need.length > 1 ? "aren't" : "isn't"} set up in Settings, so ${need.length > 1 ? "nothing is" : need[0] === "Radarr" ? "movies aren't" : "shows aren't"} added.`));
+    out.push(h("div", { class: "tick-row sub" }, tick(M, "search", "Search for them straight away")));
+    out.push(h("div", { class: "row" }, h("label", {}, "At most"), ...num("max_per_run", 50, "added each run")));
+    if (wantsMovies && radarr) out.push(arrPickers(M, "radarr", "Radarr"));
+    if (wantsShows && sonarr) out.push(arrPickers(M, "sonarr", "Sonarr"));
+    const n = Object.keys(st.grabbed || {}).length;
+    out.push(h("p", { class: "helptext" }, "Only titles Radarr or Sonarr don't have already. Each is added once." + (n ? ` ${n} added so far.` : "")));
+  }
+  return sec("Missing titles", ...out);
 }
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

@@ -120,6 +120,21 @@ def sync_all(bg: BackgroundTasks, req: SyncReq | None = None):
     return _start_sync(bool(req and req.dry), bg)
 
 
+@router.get("/arr/{app}", summary="Radarr's or Sonarr's quality profiles and root folders, for grabbing missing titles")
+def arr_options(app: str):
+    from . import missing
+    if app not in ("radarr", "sonarr"):
+        raise HTTPException(404, "radarr or sonarr")
+    kind = "movie" if app == "radarr" else "series"
+    conf = missing.arr(store.load_config(), kind)
+    if not conf:
+        raise HTTPException(409, f"{app.title()} isn't set up in Settings")
+    try:
+        return missing.Arr(conf, kind).options()
+    except Exception as e:
+        raise HTTPException(502, engine.short_error(e))
+
+
 # ---------------------------------------------------------------- rows on Silo's pages
 def _silo():
     cfg = store.load_config()

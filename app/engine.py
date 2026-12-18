@@ -349,6 +349,13 @@ def _collections(cfg: dict, silo, rows: list[dict], dry: bool) -> None:
         RUN["collections"] = collections.sync(cfg, silo, rows, dry, _say)
     except Exception as e:
         _say(f"Collections stopped: {short_error(e)}")
+        return
+    # placeholders for the titles list collections are missing: made now, so Silo can scan them in
+    if any(collections.normalise(c)["missing"]["placeholders"] for c in cfg.get("collections") or [] if isinstance(c, dict)):
+        try:
+            placeholders.sync(cfg, dry, _say)
+        except Exception as e:
+            _say(f"Placeholders skipped: {short_error(e)}")
 
 
 def run_collections(dry: bool = False) -> None:

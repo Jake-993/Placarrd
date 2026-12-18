@@ -163,6 +163,13 @@ def gather_wanted(cfg: dict) -> tuple[dict, set, dict]:
         except Exception as e:
             from .engine import short_error
             errors[src] = short_error(e)  # can't tell what's due: keep what's there
+    if c.get("enabled"):  # titles list collections are missing (missing.py)
+        from . import missing
+        for key, item in missing.placeholder_wanted(cfg).items():
+            if key in wanted:
+                wanted[key]["reason"] = item["reason"]
+            else:
+                wanted[key] = item
     return wanted, known, errors
 
 
@@ -312,7 +319,7 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
         if dry:
             continue
         ent = {**prev, "kind": item["kind"], "title": item["title"], "year": item.get("year"), "ids": item["ids"],
-               "release": item["release"], "release_type": item["release_type"]}
+               "release": item["release"], "release_type": item["release_type"], "reason": item.get("reason")}
         st[key] = ent
         # optional: replace the stock clip with the real trailer, a few per run
         tr = ent.get("trailer_state") or {}
@@ -417,6 +424,8 @@ def fetch(c: dict, clock: Clock) -> Index:
         return idx
     for ent in load_state().values():
         f = {"placeholder.active": True}
+        if ent.get("reason"):
+            f["placeholder.reason"] = ent["reason"]
         t = _ts(ent.get("release"))
         if t:
             d = clock.days(t)
