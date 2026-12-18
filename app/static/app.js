@@ -838,7 +838,7 @@ function fieldOptions(kind, includeSilo = true) {
     (groups[f.source_name] ||= []).push(f);
   }
   return Object.entries(groups).map(([name, fs]) => {
-    const enabled = fs[0].source === "silo" || S.cfg.sources[fs[0].source]?.enabled;
+    const enabled = srcOn(fs[0].source);
     return h("optgroup", { label: name + (enabled ? "" : " (off)") }, fs.map((f) => h("option", { value: f.key }, f.label)));
   });
 }
@@ -911,7 +911,7 @@ function drawRules() {
     const valIn = (key, ph) => { const x = h("input", { type: numeric ? "number" : "text", step: "any", value: c[key] ?? "", placeholder: ph }); x.addEventListener("focus", snapshot);
       x.addEventListener("input", () => { c[key] = x.value; markDirty(); drawOverlays(); drawCanvas(); }); return x; };
     const unit = m && m.type.startsWith("days") ? "days" : m?.type === "list" || c.op === "one_of" ? "comma separated" : "";
-    const src = m && m.source !== "silo" && !S.cfg.sources[m.source]?.enabled ? h("div", { class: "off" }, `${m.source_name} is off — turn it on in Settings.`) : null;
+    const src = m && !srcOn(m.source) ? h("div", { class: "off" }, `${m.source_name} is off — turn it on in Settings.`) : null;
     const now = c.field ? h("div", { class: "now" }, `${srcRow() ? "This title" : "Preview"}: ${plain(f[c.field]) || "no value"} ${c.field && check(c, f) ? "✓" : "✗"}`) : null;
     list.append(h("div", { class: "cond" },
       h("button", { class: "tool x", title: "Remove", onclick: () => { snapshot(); ov.conditions.splice(i, 1); markDirty(); drawRules(); drawOverlays(); drawCanvas(); drawPreviewData(); } }, "Remove"),
@@ -1232,6 +1232,7 @@ function settingsPages() {
         c.schedule.armed ? null : note("Automatic runs start after you press Apply to Silo for the first time, so nothing is uploaded before you've checked the designs."))] },
     { key: "webhooks", group: "Automation", label: "Webhooks", status: () => (c.webhooks?.enabled ? "on" : "off"),
       about: "Update a title the moment Sonarr or Radarr changes it.", sections: () => [webhookSettings()] },
+    { key: "api", group: "System", label: "API", about: "Let other programs drive Placarrd through its REST API.", sections: () => [apiSettings()] },
     { key: "updates", group: "System", label: "Updates", status: () => (S.updates?.update_available ? "new" : null),
       about: "The version you're running, and whether there's a newer one.", sections: updateSections },
   ];
@@ -1331,6 +1332,39 @@ function updateSections() {
     about: "Check GitHub for a newer version when Placarrd opens, at most every 6 hours, and show Update available at the top. Nothing is downloaded or installed on its own." }));
   return out;
 }
+function apiSettings() {
+  // the public REST API (/api/v1) for Home Assistant, n8n, Homepage, scripts and other *arr tools
+  const secEl = h("div", { class: "set-sec", "data-sec": "api" });
+  const inp = h("input", { type: "password", readonly: true, value: "", spellcheck: "false", onfocus: (e) => e.target.select() });
+  const show = h("button", { class: "btn ghost", onclick: () => { const hid = inp.type === "password"; inp.type = hid ? "text" : "password"; show.textContent = hid ? "Hide" : "Show"; } }, "Show");
+  const copy = h("button", { class: "btn ghost", onclick: async () => {
+    try { await navigator.clipboard.writeText(inp.value); toast("API key copied"); }
+    catch { inp.type = "text"; inp.focus(); inp.select(); toast("Press Ctrl+C (or ⌘C) to copy"); }
+  } }, "Copy");
+  const fresh = h("button", { class: "btn ghost", onclick: async () => {
+    if (!confirm("Make a new API key? The old one stops working, so anything using it needs the new one.")) return;
+    const r = await api("/api/apikey", { method: "POST" }).catch((e) => toast(e.message, true));
+    if (r) { inp.value = r.key; toast("New API key made"); }
+  } }, "New key");
+  const envNote = h("div", { class: "hint", style: "display:none" }, "Set by PLACARRD_API_KEY in your Docker settings. Change it there.");
+  api("/api/apikey").then((r) => { inp.value = r.key; if (r.from_env) { fresh.style.display = "none"; envNote.style.display = ""; } }).catch(() => {});
+  const ex = (s) => h("code", { class: "api-ex" }, s);
+  secEl.append(
+    h("h2", {}, "API"),
+    h("p", { class: "about" }, "Other programs can do anything Placarrd's pages do: start a run, check status, refresh one title, put a label like “Requested by Sam” on a poster, change overlays and settings, and back everything up. Useful for Home Assistant, n8n, Homepage, Uptime Kuma and scripts."),
+    h("div", { class: "frow" }, h("span", {}, "API key"), h("div", {}, h("div", { class: "copy-row" }, inp), h("div", { style: "display:flex;gap:10px;margin-top:8px" }, show, copy, fresh), envNote)),
+    h("div", { class: "frow" }, h("span"), h("div", { class: "hint" },
+      "Send it as an X-Api-Key header (or Authorization: Bearer, or ?apikey= for tools that only take an address). It works even when Placarrd has a login.")),
+    h("div", { class: "frow wh-top" }, h("span", {}, "Docs"), h("div", {},
+      h("a", { class: "btn ghost", href: "/api/docs", target: "_blank", rel: "noopener" }, "Open the API docs"),
+      h("div", { class: "hint", style: "margin-top:8px" }, "Every endpoint, with examples. Press Authorize there and paste the key to try them out."))),
+    h("div", { class: "frow wh-top" }, h("span", {}, "Examples"), h("div", { class: "hint api-exs" },
+      h("div", {}, "Status for a dashboard (no key needed for /health):"), ex(`GET ${location.origin}/api/v1/status`),
+      h("div", {}, "Start a run:"), ex("POST /api/v1/runs   {\"dry\": false}"),
+      h("div", {}, "Label a movie by its TMDB id, and redraw its poster now:"), ex("PUT /api/v1/titles/movie/tmdb/603/labels/requested   {\"text\": \"Requested by Sam\", \"expires_in_days\": 14}"),
+      h("div", {}, "Then show it with an overlay whose rule is ", h("b", {}, "Labels set through the API contains requested"), " and text {api.text}."))));
+  return secEl;
+}
 function webhookSettings() {
   // Sonarr/Radarr → Connect → Webhook: refresh just that title the moment it changes
   const wh = S.cfg.webhooks ||= { enabled: true };
@@ -1353,7 +1387,7 @@ function webhookSettings() {
     if (r.token && r.token !== wh.token) { wh.token = r.token; drawSettings(); return; }
     const when = (t) => new Date(t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
     log.replaceChildren(...(r.events.length
-      ? r.events.slice(0, 10).map((e) => h("div", {}, h("span", { class: "wh-when" }, when(e.at)), ` ${e.app === "sonarr" ? "Sonarr" : "Radarr"} · ${e.event}${e.title ? ` · ${e.title}` : ""}: `, e.status))
+      ? r.events.slice(0, 10).map((e) => h("div", {}, h("span", { class: "wh-when" }, when(e.at)), ` ${{ sonarr: "Sonarr", radarr: "Radarr", api: "API" }[e.app] || e.app} · ${e.event}${e.title ? ` · ${e.title}` : ""}: `, e.status))
       : ["Nothing received since Placarrd started. Press Test in Sonarr or Radarr to check the connection."]));
   }).catch(() => log.replaceChildren("Couldn't load recent webhooks."));
   loadLog();
@@ -1410,10 +1444,11 @@ const SILO_HELP = "An admin API key from Silo's settings. Placarrd reads your ca
 const PATHS = { templates: ["templates"], scratch: ["s-trigger", "s-when", "s-style", "s-text"], keep: [] };
 function wizSteps() { return ["welcome", "silo", "pick", ...W.picked, "schedule", "start", ...PATHS[W.path || "templates"], "done"]; }
 /* ---- guided first overlay: helpers ---- */
-const srcOn = (src) => src === "silo" || !!S.cfg.sources[src]?.enabled;
+const ALWAYS_ON = ["silo", "api"]; // sources with no on/off switch
+const srcOn = (src) => ALWAYS_ON.includes(src) || !!S.cfg.sources[src]?.enabled;
 function needs(ov) {
   // the services an overlay's rules read from; "any" rules only need one of them
-  const srcs = [...new Set((ov.conditions || []).map((c) => fieldMeta(c.field)?.source).filter((s) => s && s !== "silo"))];
+  const srcs = [...new Set((ov.conditions || []).map((c) => fieldMeta(c.field)?.source).filter((s) => s && !ALWAYS_ON.includes(s)))];
   const ok = ov.match === "any" ? !srcs.length || srcs.some(srcOn) : srcs.every(srcOn);
   const name = (k) => S.meta.sources.find((s) => s.key === k)?.name || k;
   return { ok, missing: srcs.filter((s) => !srcOn(s)).map(name), any: ov.match === "any" && srcs.length > 1 };

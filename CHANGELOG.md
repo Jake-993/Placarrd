@@ -10,8 +10,15 @@ and release notes can be updated from one place. Each pull request adds its line
 - Versioning: Settings → Updates shows the running version and the commit it was built from, with
   a **Check for updates** button (newer releases, or for `:latest` images the pull requests merged
   since the build) and how to update. Optional automatic check with an **Update available** badge.
-  `GET /api/version`, `GET /api/updates`. A `v*` tag now publishes a GitHub release with notes
+  `GET /api/v1/version` and `GET /api/v1/updates` in the API. A `v*` tag now publishes a GitHub release with notes
   from this file. (#14)
+- Public REST API at `/api/v1`, protected by an API key (Settings → API, or `PLACARRD_API_KEY`), covering
+  overlays, library, runs, settings, placeholders, webhooks, images, collections and backups. Interactive docs at
+  `/api/docs`, OpenAPI spec at `/api/v1/openapi.json`, and `/api/v1/health` for uptime checks.
+- Labels: other programs can tag a title (by Silo id or TMDB/TVDB/IMDb id) with text and an optional
+  expiry, such as "Requested by Sam". Overlays use them through the new `api.labels`, `api.text` and
+  `api.expires_in` fields, and the poster is redrawn within seconds.
+- Full backup and restore of settings, overlays, images and labels as one JSON file (through the API).
 - Collections: keep server collections on Silo up to date from rules (any value from any source,
   with a sort and a maximum) or from TMDB charts, TMDB lists and MDBList lists that Silo syncs
   itself. Starter collections, a live preview from your library, a Collections page

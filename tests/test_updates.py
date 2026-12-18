@@ -121,3 +121,16 @@ def test_api(gh, tmp_path, monkeypatch):
     assert c.get("/api/version").json()["version"] == version.VERSION
     assert c.get("/api/updates?force=true").json()["update_available"]
     assert c.get("/api/config").json()["updates"]["auto_check"] is True
+
+
+def test_public_api(gh, tmp_path, monkeypatch):
+    from app import api as public
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    monkeypatch.delenv("PLACARRD_API_KEY", raising=False)
+    gh({"/releases/latest": (200, REL)})
+    c = TestClient(main.app)
+    assert c.get("/api/v1/version").status_code == 401
+    c.headers["X-Api-Key"] = public.ensure_key()
+    assert c.get("/api/v1/version").json()["version"] == version.VERSION
+    r = c.get("/api/v1/updates?force=true").json()
+    assert r["update_available"] and r["latest_release"]["version"] == "9.0.0"
