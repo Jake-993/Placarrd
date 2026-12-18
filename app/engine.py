@@ -155,29 +155,42 @@ def id_keys(kind: str, ids: dict) -> list[str]:
     return [f"{kind}:{k}:{v}" for k, v in sorted(ids.items()) if v]
 
 
-def plan(cfg: dict) -> tuple[list[dict], dict]:
-    silo = silo_client(cfg)
+def fetch_inputs(cfg: dict) -> tuple[list, dict, dict]:
+    """Everything a plan reads from outside: Silo's catalog and every source's data.
+    Silo's shows, Silo's movies and each source are fetched side by side, so a big
+    library waits for the slowest of them rather than all of them in a row."""
+    from concurrent.futures import ThreadPoolExecutor
     lib = cfg["silo"].get("library_id") or None
-    items = []
-    for kind in ("series", "movie"):
-        if cfg["silo"].get("movies" if kind == "movie" else "series", True):
-            items += [(kind, it) for it in silo.list_items(kind, lib)]
-    indexes, errors = gather(cfg["sources"], cfg["timezone"])
+    kinds = [k for k in ("series", "movie") if cfg["silo"].get("movies" if k == "movie" else "series", True)]
+    with ThreadPoolExecutor(max_workers=len(kinds) + 1) as ex:
+        # one Silo client each: a requests session isn't safe to share between threads
+        silo_jobs = [(k, ex.submit(silo_client(cfg).list_items, k, lib)) for k in kinds]
+        src_job = ex.submit(gather, cfg["sources"], cfg["timezone"])
+        items = [(k, it) for k, job in silo_jobs for it in job.result()]
+        indexes, errors = src_job.result()
+    items = [(k, it) for k, it in items if isinstance(it, dict) and it.get("content_id")]  # skip malformed rows
     LAST.update(indexes=indexes, full=True)
-    from .sources import Clock
-    clock = Clock(cfg["timezone"])
-    rows, where = [], {}
+    where = {}
     for kind, it in items:
-        if not isinstance(it, dict) or not it.get("content_id"):
-            continue  # malformed row from Silo: skip it rather than stop the run
         for key in id_keys(kind, _ids(it)):
             where.setdefault(key, []).append(str(it["content_id"]))
-        rows.append(build_row(kind, it, indexes, clock, cfg))
     try:
         store._write(SILO_IDS, where)
     except OSError:
         pass
-    return rows, errors
+    return items, indexes, errors
+
+
+def build_rows(cfg: dict, items: list, indexes: dict) -> list[dict]:
+    """The overlays every title gets today, from already-fetched data (no network)."""
+    from .sources import Clock
+    clock = Clock(cfg["timezone"])
+    return [build_row(kind, it, indexes, clock, cfg) for kind, it in items]
+
+
+def plan(cfg: dict) -> tuple[list[dict], dict]:
+    items, indexes, errors = fetch_inputs(cfg)
+    return build_rows(cfg, items, indexes), errors
 
 
 WORKERS = 4  # posters processed at once; Silo uploads dominate the time
