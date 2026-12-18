@@ -59,6 +59,7 @@ def default_config() -> dict:
         "timezone": os.environ.get("TZ", "UTC"),
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
         "overlays": default_overlays(),
+        "setup_done": False,
         "palette": ["#E3A33C", "#C9432C", "#3E9C94", "#7A5CC2", "#F2EDE4", "#111111", "#2A2826"],
     }
 
@@ -69,6 +70,8 @@ def load_config() -> dict:
         saved = _read("config.json", {})
         if not isinstance(saved, dict):
             saved = {}
+        if "setup_done" not in saved and (saved.get("silo") or {}).get("api_key"):
+            saved["setup_done"] = True  # set up before the wizard existed
         if not isinstance(saved.get("overlays"), list) or not saved["overlays"]:  # first start: keep the starter overlays (and their ids) on disk
             saved["overlays"] = cfg["overlays"]
             _write("config.json", saved)

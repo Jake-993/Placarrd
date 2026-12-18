@@ -1067,6 +1067,7 @@ function drawSettings() {
   const g = $("#settings");
   g.innerHTML = "";
   const c = S.cfg;
+  g.append(h("div", { class: "set-sec" }, h("button", { class: "btn ghost", onclick: async () => { if (S.dirty) await save(); openWizard(); } }, "Run the setup wizard again")));
   g.append(h("div", { class: "set-sec" }, h("h2", {}, "Silo"),
     h("p", { class: "about" }, "Where posters are read from and uploaded to. Needs an admin API key."),
     field(c.silo, "url", "Address", "text", "e.g. http://192.168.1.20:8090"),
@@ -1095,6 +1096,152 @@ async function checkConn() {
   const names = { silo: "Silo", ...Object.fromEntries(S.meta.sources.map((s) => [s.key, s.name])) };
   $("#setup").style.display = r.silo && r.silo.ok ? "none" : "";
   $("#conn").innerHTML = Object.entries(r).map(([k, v]) => `<span class="${v.ok ? "ok" : "bad"}" title="${esc((names[k] || k) + ": " + (v.ok ? "connected" : v.error || "not connected"))}">${names[k] || k}</span>`).join("");
+}
+
+/* ------------------------------------------------------------ setup wizard */
+const W = { step: 0, picked: null, results: {}, el: null };
+const SILO_HELP = "An admin API key from Silo's settings. Placarrd reads your catalog and uploads posters with it.";
+function wizSteps() { return ["welcome", "silo", "pick", ...W.picked, "schedule", "done"]; }
+async function quietSave() {
+  S.cfg = await api("/api/config", { method: "PUT", body: S.cfg });
+  S.dirty = false; $("#dirty").classList.remove("on");
+}
+function openWizard() {
+  W.step = 0; W.results = {};
+  W.picked = S.meta.sources.filter((s) => S.cfg.sources[s.key]?.enabled).map((s) => s.key);
+  if (S.cfg.timezone === "UTC") {
+    try { S.cfg.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch {}
+  }
+  W.el = h("div", { class: "wiz-back" });
+  document.body.append(W.el);
+  drawWizard();
+}
+async function closeWizard(finished) {
+  S.cfg.setup_done = true;
+  try { await quietSave(); } catch (e) { toast("Save failed: " + e.message, true); return; }
+  W.el.remove(); W.el = null;
+  show("designer");
+  await loadSources(); setSource(S.source); checkConn(); drawAll();
+  if (finished) toast("All set. Design away, then try Library → Dry run.");
+}
+async function wizTest(key) {
+  await quietSave();
+  const r = await api(`/api/test/${key}`, { method: "POST" }).catch((e) => ({ ok: false, detail: e.message }));
+  W.results[key] = r;
+  return r;
+}
+function wizField(obj, key, lab, type, hint) {
+  // same as Settings, minus the "unsaved changes" flag
+  let i;
+  if (type === "bool") {
+    i = h("input", { type: "checkbox", checked: !!obj[key] });
+    i.onchange = () => { obj[key] = i.checked; };
+    return h("label", { class: "wiz-check" }, i, lab);
+  }
+  i = h("input", { type: type === "secret" ? "password" : type, value: obj[key] ?? "", autocomplete: "off", spellcheck: "false", placeholder: hint || "" });
+  i.addEventListener("input", () => { obj[key] = type === "number" ? Number(i.value) : i.value; });
+  return h("label", { class: "wiz-field" }, h("span", {}, lab), i);
+}
+function drawWizard() {
+  const steps = wizSteps(), id = steps[W.step], c = S.cfg;
+  const srcMeta = S.meta.sources.find((s) => s.key === id);
+  const status = h("div", { class: "wiz-status" });
+  const showResult = (r) => {
+    status.className = "wiz-status " + (r.ok ? "ok" : "bad");
+    status.replaceChildren(r.ok ? "✓ " + r.detail : "Couldn't connect: " + r.detail + ".",
+      r.ok ? "" : h("span", { class: "wiz-tip" }, "Use the address Placarrd's container can reach, such as your server's IP and port. “localhost” means the container itself."));
+  };
+  if (W.results[id]) showResult(W.results[id]);
+  const back = W.step > 0 && id !== "done" ? h("button", { class: "btn ghost", onclick: () => { W.step--; drawWizard(); } }, "Back") : null;
+  const go = () => { W.step++; drawWizard(); };
+  let body, next;
+
+  // a Next button that tests the connection first; if it fails, offer to carry on anyway
+  const testedNext = (key, label = "Test and continue") => {
+    const b = h("button", { class: "btn" }, label);
+    b.onclick = async () => {
+      b.disabled = true; status.className = "wiz-status"; status.textContent = "Testing…";
+      const r = await wizTest(key);
+      b.disabled = false;
+      if (r.ok) return go();
+      drawWizard();
+    };
+    const anyway = W.results[key] && !W.results[key].ok ? h("button", { class: "btn ghost", onclick: go }, "Continue anyway") : null;
+    return [anyway, b];
+  };
+
+  if (id === "welcome") {
+    body = [h("h1", {}, "Welcome to Placarrd"),
+      h("p", {}, "Placarrd puts overlays on your Silo posters: “Leaving soon”, “New episode Friday”, “#1 on the server” and anything else you design. They update by themselves as your library changes."),
+      h("p", {}, "This takes about two minutes. First you'll connect Silo, then pick which of your other services to use. Every one of them is optional."),
+      h("p", { class: "wiz-dim" }, "Nothing is uploaded to Silo until you press Apply to Silo yourself.")];
+    next = [h("button", { class: "btn ghost", onclick: () => closeWizard(false) }, "Skip setup"), h("button", { class: "btn", onclick: go }, "Get started")];
+  } else if (id === "silo") {
+    body = [h("h1", {}, "Connect Silo"),
+      h("p", {}, "This is where posters are read from and uploaded to."),
+      wizField(c.silo, "url", "Address", "text", "http://192.168.1.20:8090"),
+      wizField(c.silo, "api_key", "API key", "secret"),
+      h("p", { class: "wiz-dim" }, SILO_HELP),
+      h("div", { class: "wiz-row" }, h("span", { class: "wiz-lab" }, "Overlay"), wizField(c.silo, "series", "Shows", "bool"), wizField(c.silo, "movies", "Films", "bool")),
+      h("details", { class: "wiz-adv" }, h("summary", {}, "Advanced"),
+        wizField(c.silo, "library_id", "Library ID", "text", "Empty means every library"),
+        wizField(c.silo, "auth_header", "Auth header", "text", "Authorization"),
+        wizField(c.silo, "auth_prefix", "Auth prefix", "text", "Bearer ")),
+      status];
+    next = testedNext("silo");
+  } else if (id === "pick") {
+    const set = new Set(W.picked);
+    body = [h("h1", {}, "Which services do you use?"),
+      h("p", {}, "Tick the ones you run. Each one adds data your overlays can use. You'll set them up one at a time next, and you can change this later in Settings."),
+      h("div", { class: "wiz-cards" }, S.meta.sources.map((s) => {
+        const card = h("button", { class: "wiz-card" + (set.has(s.key) ? " on" : ""), onclick: () => {
+          set.has(s.key) ? set.delete(s.key) : set.add(s.key);
+          card.classList.toggle("on", set.has(s.key));
+          W.picked = S.meta.sources.map((x) => x.key).filter((k) => set.has(k));
+          nb.textContent = W.picked.length ? `Next: set up ${W.picked.length}` : "Skip, use none";
+        } }, h("b", {}, s.name), h("span", {}, s.about));
+        return card;
+      }))];
+    const nb = h("button", { class: "btn", onclick: () => {
+      for (const s of S.meta.sources) (c.sources[s.key] ||= {}).enabled = W.picked.includes(s.key);
+      go();
+    } }, W.picked.length ? `Next: set up ${W.picked.length}` : "Skip, use none");
+    next = [nb];
+  } else if (srcMeta) {
+    const conf = c.sources[id] ||= { enabled: true };
+    const n = W.picked.indexOf(id) + 1;
+    body = [h("div", { class: "wiz-kicker" }, `Service ${n} of ${W.picked.length}`), h("h1", {}, srcMeta.name),
+      h("p", {}, srcMeta.about),
+      srcMeta.settings.map(([k, lab, t, d]) => wizField(conf, k, lab, t, t === "text" && k === "url" ? d : "")),
+      srcMeta.help ? h("p", { class: "wiz-dim" }, srcMeta.help) : null,
+      status];
+    next = [h("button", { class: "btn ghost", title: "Turn this one off for now", onclick: () => { conf.enabled = false; W.results[id] = { ok: false, detail: "Skipped" }; go(); } }, "Skip this one"), ...testedNext(id)];
+  } else if (id === "schedule") {
+    body = [h("h1", {}, "When should it run?"),
+      h("p", {}, "Placarrd checks your library on a schedule and only re-uploads posters whose overlay has changed."),
+      wizField(c, "timezone", "Time zone", "text", "Europe/London"),
+      h("p", { class: "wiz-dim" }, "Day counts like “in 3 days” flip at midnight in this zone."),
+      wizField(c.schedule, "time", "Daily run at", "time"),
+      wizField(c.schedule, "every_hours", "Also check every (hours)", "number"),
+      h("p", { class: "wiz-dim" }, "0 turns the extra checks off. Automatic runs only start after your first Apply to Silo.")];
+    next = [h("button", { class: "btn", onclick: async () => { try { await quietSave(); go(); } catch (e) { toast("Save failed: " + e.message, true); } } }, "Next")];
+  } else {
+    const row = (name, r) => h("li", { class: r ? (r.ok ? "ok" : r.detail === "Skipped" ? "" : "bad") : "" }, h("b", {}, name), h("span", {}, r ? r.detail : "Not tested"));
+    body = [h("h1", {}, "You're set up"),
+      h("ul", { class: "wiz-sum" }, row("Silo", W.results.silo),
+        W.picked.map((k) => row(S.meta.sources.find((s) => s.key === k).name, W.results[k]))),
+      h("p", {}, "Next, open the Designer to tweak the starter overlays, then go to Library and press Dry run to see what every poster would get. When it looks right, press Apply to Silo."),
+      h("p", { class: "wiz-dim" }, "You can change any of this in Settings, or run this setup again from there.")];
+    next = [h("button", { class: "btn", onclick: () => closeWizard(true) }, "Start designing")];
+  }
+
+  const dots = h("div", { class: "wiz-dots" }, steps.map((_, i) => h("i", { class: i < W.step ? "done" : i === W.step ? "on" : "" })));
+  W.el.replaceChildren(h("div", { class: "wiz" },
+    h("div", { class: "wiz-top" }, h("div", { class: "brand" }, h("span", { class: "mark" }), "PLACARRD"), dots),
+    h("div", { class: "wiz-body" }, body),
+    h("div", { class: "wiz-foot" }, back, h("span", { class: "spacer" }), next)));
+  const first = $(".wiz-body input:not([type=checkbox])", W.el);
+  if (first && !first.value) first.focus();
 }
 
 /* ------------------------------------------------------------------ app */
@@ -1171,5 +1318,6 @@ async function init() {
   await loadSources();
   setSource(S.source);
   checkConn();
+  if (!S.cfg.setup_done) openWizard();
 }
 init();

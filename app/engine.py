@@ -128,6 +128,11 @@ def short_error(e: Exception) -> str:
         return "can't reach the server"
     if isinstance(e, requests.exceptions.Timeout):
         return "the server took too long to answer"
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    if code in (401, 403):
+        return f"the API key was refused (HTTP {code})"
+    if code == 404:
+        return "nothing found at that address (HTTP 404). Check the address and port"
     msg = str(e)
     return msg if len(msg) < 160 else msg[:157] + "…"
 

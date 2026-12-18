@@ -321,3 +321,49 @@ input[type=checkbox] { accent-color: var(--accent); }
 .g-image::before { border-radius: 1px; }
 .g-image::after { content: ""; position: absolute; left: 4px; right: 4px; bottom: 4px; height: 4px; border-top: 1.5px solid currentColor; transform: skewY(-20deg); }
 .menu.up { top: auto; bottom: calc(100% + 4px); }
+
+/* ---------------------------------------------------------------- setup wizard */
+.wiz-back { position: fixed; inset: 0; z-index: 50; background: rgba(8, 7, 6, .86); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.wiz { width: 560px; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.wiz-top { display: flex; align-items: center; justify-content: space-between; padding: 16px 22px; border-bottom: 1px solid var(--line); }
+.wiz-dots { display: flex; gap: 6px; }
+.wiz-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
+.wiz-dots i.done { background: #5c4317; }
+.wiz-dots i.on { background: var(--accent); }
+.wiz-body { padding: 22px 22px 8px; overflow-y: auto; font-size: 13.5px; }
+.wiz-body h1 { font-family: PNarrow, var(--ui); font-weight: 700; font-size: 22px; letter-spacing: .02em; margin: 0 0 10px; }
+.wiz-body p { color: var(--text); margin: 0 0 12px; line-height: 1.5; }
+.wiz-body .wiz-dim { color: var(--muted); font-size: 12px; }
+.wiz-kicker { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .12em; margin-bottom: 4px; }
+.wiz-field { display: grid; gap: 5px; margin-bottom: 12px; }
+.wiz-field > span { color: var(--muted); font-size: 12px; }
+.wiz-field input { width: 100%; background: var(--field); border: 1px solid var(--line2); border-radius: 3px; padding: 8px 10px; }
+.wiz-field input:focus { outline: none; border-color: var(--accent); }
+.wiz-field input[type=number], .wiz-field input[type=time] { width: 140px; }
+.wiz-row { display: flex; gap: 18px; align-items: center; margin-bottom: 12px; }
+.wiz-lab { color: var(--muted); font-size: 12px; }
+.wiz-check { display: flex; gap: 7px; align-items: center; cursor: pointer; margin-bottom: 10px; }
+.wiz-row .wiz-check { margin: 0; }
+.wiz-check input { accent-color: var(--accent); margin: 0; }
+.wiz-adv { margin: 4px 0 12px; }
+.wiz-adv summary { color: var(--muted); cursor: pointer; font-size: 12px; margin-bottom: 10px; }
+.wiz-status { min-height: 18px; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+.wiz-status.ok { color: var(--ok); }
+.wiz-status.bad { color: var(--danger); }
+.wiz-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.wiz-card { text-align: left; background: var(--raise); border: 1px solid var(--line2); border-radius: 4px; padding: 10px 12px 10px 34px; cursor: pointer; display: grid; gap: 3px; position: relative; }
+.wiz-card::before { content: ""; position: absolute; left: 12px; top: 12px; width: 12px; height: 12px; border: 1px solid var(--muted); border-radius: 2px; }
+.wiz-card.on { border-color: var(--accent); background: #221b10; }
+.wiz-card.on::before { background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 2px #221b10; }
+.wiz-card span { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.wiz-sum { list-style: none; padding: 0; margin: 0 0 16px; border: 1px solid var(--line); border-radius: 4px; }
+.wiz-sum li { display: flex; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--line); align-items: baseline; }
+.wiz-sum li:first-child { border-top: 0; }
+.wiz-sum li b { width: 100px; flex: none; }
+.wiz-sum li span { color: var(--muted); font-size: 12px; }
+.wiz-sum li.ok span { color: var(--ok); }
+.wiz-sum li.bad span { color: var(--danger); }
+.wiz-foot { display: flex; gap: 10px; align-items: center; padding: 14px 22px; border-top: 1px solid var(--line); }
+.wiz-foot .btn { padding: 7px 16px; }
+@media (max-width: 520px) { .wiz-cards { grid-template-columns: 1fr; } }
+.wiz-tip { display: block; color: var(--muted); margin-top: 4px; }
