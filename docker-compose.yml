@@ -3,7 +3,7 @@ services:
     image: ghcr.io/jake-993/placarrd:latest
     container_name: placarrd
     ports:
-      - "8686:8686"
+      - "7272:7272"
     environment:
       TZ: Europe/London
       # PLACARRD_USERNAME: admin      # set both to require a login
