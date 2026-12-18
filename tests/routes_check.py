@@ -95,6 +95,11 @@ with sync_playwright() as p:
         pg.reload(); settle(2000)
         expect(view() == "view-collections" and pg.evaluate("colSlug(curCol())") == slug, "refresh keeps the collection")
 
+    pg.click("#colTabs button[data-tab=rows]"); settle(600)
+    expect(path() == "/collections/rows/home", f"Rows tab → /collections/rows/home ({path()})")
+    pg.reload(); settle(2000)
+    expect(pg.evaluate("C.tab") == "rows" and pg.locator("#colRows").is_visible(), "refresh keeps the Rows tab")
+
     # in-app links don't reload the page
     pg.evaluate("window.__alive = 1")
     pg.evaluate("document.querySelector('#runningChip').style.display=''"); pg.click("#runningChip"); settle()
