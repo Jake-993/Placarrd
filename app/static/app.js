@@ -1099,6 +1099,7 @@ async function libPreview(r) {
   const img = h("img", { alt: r.title });
   const names = r.overlays.map(ovName);
   box.append(img, h("h3", {}, r.title), h("p", { class: "why" }, names.length ? names.join(" + ") : "No overlay today"));
+  if (matchMedia("(max-width: 820px)").matches) box.scrollIntoView({ block: "start", behavior: "smooth" }); // phones show it above the list
   box.append(h("button", { class: "btn ghost", onclick: () => { show("designer"); S.pickedSource = true; $("#source").value = r.content_id; setSource(r.content_id); } }, "Open in designer"));
   const chosen = r.overlays.map((id) => S.cfg.overlays.find((o) => o.id === id)).filter(Boolean)
     .sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
