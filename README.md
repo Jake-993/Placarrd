@@ -1,2 +1,126 @@
 # Placarrd
-Custom poster overlays for Silo Media Server
+
+Rule-based poster overlays for [Silo](https://siloserver.org). Placarrd pulls data from your other services, works out which overlays each film and show should have today, draws them onto the poster and uploads the result to Silo on a schedule. When an overlay stops applying, the original poster goes back.
+
+Some example overlays, all built from the same rule builder and all editable: **Season 3 in 5 days**, **Leaving in 6 days**, **#2 on the server**, **4 people watched this**, **Trending this week**, **New on Silo**, **Finale tomorrow**, **4K**.
+
+![Designer](screens/designer.png)
+
+## Sources
+
+All of them are optional. Titles are matched across services by TMDB, TVDB and IMDb ids.
+
+| Source | Gives you |
+|---|---|
+| **Silo** | Titles, posters, date added, release date |
+| **Sonarr** | Premieres, finales, next and latest episodes, status, network, genres, **tags** |
+| **Radarr** | Digital, physical and cinema release dates, date added, quality and resolution, studio, **tags** |
+| **Maintainerr** | Days until a title is deleted, and which collection it's in |
+| **Tautulli** | Plex plays, viewers and most-watched rank over a window you set |
+| **Tracearr** | Plays, viewers, rank and last watched, across Plex, Jellyfin, Emby and Silo |
+| **TMDB** | Position on TMDB's daily or weekly trending list |
+
+## Overlays
+
+An overlay is made of three parts.
+
+- **Rules.** Pick any value from any source, then a comparison (*is at most*, *is between*, *contains*, *is one of*, *has a value*…). Choose whether **all** or **any** of the conditions must match, and whether it's for films, shows or both.
+- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a film can show *Just added* in the corner, *#2 on the server* at the top and *4K* together.
+- **Design.** Built from layers: text, rectangles, pills, circles, corner ribbons, bands, fades (top-to-bottom or sideways) and **your own images**, such as network logos or HDR and Dolby badges, uploaded as PNG. Everything can be dragged, resized and rotated. You can set colour, opacity, outline, font, weight, letter spacing, alignment and shrink-to-fit.
+
+Text can show any value, with optional formatting:
+
+```
+Season {sonarr.premiere_season} {sonarr.premiere_in|when}   → SEASON 3 IN 5 DAYS / TOMORROW / TODAY
+Leaving {maintainerr.delete_in|when}                         → LEAVING IN 6 DAYS
+Watch before {maintainerr.delete_in|date}                    → WATCH BEFORE THU 24 DEC
+{tracearr.viewers} {tracearr.viewers|plural:person:people} watched this
+#{tracearr.rank} on the server                               → #2 ON THE SERVER
+Back {sonarr.premiere_in|month}                              → BACK MARCH 2027
+```
+
+Formatters: `when`, `date`, `date_long`, `month`, `weekday`, `plural:one:many`, `ordinal`, `default:text`, `join:sep`.
+
+The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it shows the other overlays that would stack with it. **Final render** shows the exact image that will be uploaded.
+
+18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
+
+**Sharing designs.** **Share → Export** saves one overlay, or all of them, as a `.placarrd.json` file with its images inside. **Share → Import** adds overlays from someone else's file. Imported files are cleaned before use, so a shared file can't run code in your browser.
+
+## Runs and safety
+
+- It runs daily at a set time so day counts move on, and optionally every few hours as well. A poster is only uploaded again when its text or design actually changes.
+- Four posters are processed at once. Progress is saved as the run goes, so a restart mid-run loses nothing. If 20 titles fail in a row (for example, Silo went down), the run stops cleanly and the next one carries on.
+- Poster links from Silo are signed and expire, so a stale link is refreshed and retried automatically.
+- Every poster Placarrd uploads carries an invisible marker. If you ever lose `/data` and reinstall, Placarrd won't mistake its own overlaid posters for originals and stack overlays on overlays. It skips those titles and tells you to reset their artwork in Silo.
+- Automatic runs only begin after you've pressed **Apply to Silo** yourself once, so a fresh install never uploads anything you haven't checked.
+- Before a poster is changed for the first time, the clean version is saved to `/data/originals`. **Restore all original posters** in Activity puts every one back.
+- **Library → Dry run** renders everything without uploading anything.
+
+## Install
+
+```yaml
+services:
+  placarrd:
+    image: ghcr.io/jake-993/placarrd:latest
+    container_name: placarrd
+    ports:
+      - "8686:8686"
+    environment:
+      TZ: Europe/London
+    volumes:
+      - ./placarrd:/data
+    restart: unless-stopped
+```
+
+Paste this into a Portainer stack or `docker compose up -d`, then open `http://<host>:8686` and fill in **Settings**:
+
+| Setting | Where to get it |
+|---|---|
+| Silo address + API key | An **admin** API key from Silo. Placarrd reads the catalog (`/api/v2/admin/catalog/items`) and uploads posters (`/api/v2/admin/items/{id}/images/upload`). |
+| Sonarr / Radarr | Settings → General → API Key |
+| Maintainerr | Address only (add a key if you've set one) |
+| Tautulli | Settings → Web Interface → API key |
+| Tracearr | Settings → API → a public key starting `trr_pub_` (Tracearr 2.0 or later) |
+| TMDB | A free API key or read access token from themoviedb.org |
+| Time zone | Day counts flip at midnight in this zone |
+
+Switch on the sources you use and press **Save and test** on each. Then try **Library → Dry run**. When the previews look right, press **Apply to Silo**. From then on it runs by itself.
+
+Any `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL`, `TAUTULLI_URL` (and so on) environment variables pre-fill Settings on first start.
+
+**Login.** By default the web UI is open to anyone who can reach it. To require a login, set `PLACARRD_USERNAME` and `PLACARRD_PASSWORD`. You should do this if the port is reachable from outside your home network.
+
+## Things to know
+
+- **Uploading a poster locks it in Silo.** That's how Silo treats manual artwork. While Placarrd manages a show, change its artwork in Placarrd rather than in Silo. If you change it in Silo anyway, run **Restore all** first so Placarrd's backups stay correct.
+- Everything lives in `/data`: `config.json`, `state.json`, `originals/`. Keep that volume.
+- Silo's API is young. If your build uses a different auth header for API keys, set **Auth header** and **Auth prefix** in Settings.
+- Tautulli only sees Plex. If you watch on Silo, use Tracearr for watch stats, since it monitors Silo directly.
+- The Maintainerr and Tracearr readers handle a few response shapes, because neither documents its full format publicly. If **Save and test** connects but reports 0 titles, open an issue with a sample response.
+
+## Development
+
+```bash
+pip install -r requirements.txt
+python tests/mock_servers.py 9100 &          # fake Silo, Sonarr, Radarr, Maintainerr, Tautulli, Tracearr and TMDB
+PLACARRD_DATA=./data uvicorn app.main:app --reload --port 8686
+```
+
+In Settings, point Silo at `http://127.0.0.1:9100` and each source at `http://127.0.0.1:9100/<source>` (for example `/sonarr`, `/tmdb`), with any key.
+
+Tests:
+
+```bash
+pip install pytest httpx
+pytest tests/                 # 130 tests: templating, rules, every source parser, runs with injected failures, API, rendering edge cases
+python tests/parity.py        # the editor's JS and the server's Python agree on ~950 template and rule cases
+python tests/browser_check.py # drives every editor control in Chrome (needs the app + mock servers running, and Playwright)
+MOCK_SCALE=3000 python tests/mock_servers.py 9100   # load test: 6,000+ titles
+```
+
+No build step: the UI is plain HTML, CSS and JS in `app/static`. Server rendering (`app/render.py`) uses cairo for shapes and Pillow for text with the same bundled fonts as the editor, so the two match.
+
+## Licence
+
+MIT. Fonts are under the SIL Open Font License (see `fonts/README.md`). Placarrd is an independent project and isn't affiliated with Silo Media L.L.C. "Silo" is their trademark.

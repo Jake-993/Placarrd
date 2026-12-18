@@ -1,0 +1,243 @@
+"""Runs end to end with a fake Silo and injected failures."""
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import engine, sources, store  # noqa: E402
+from app.designs import default_overlays  # noqa: E402
+
+
+def jpeg(color=(30, 40, 50)):
+    b = io.BytesIO()
+    Image.new("RGB", (500, 750), color).save(b, "JPEG")
+    return b.getvalue()
+
+
+class FakeSilo:
+    def __init__(self, items):
+        self.items = items
+        self.uploads = {}
+        self.fail_upload = set()
+        self.fail_download = set()
+
+    def list_items(self, kind, library_id=None, **kw):
+        return [i for i in self.items if i.get("_kind", "series") == kind]
+
+    def download(self, url):
+        cid = url.split("/")[-1]
+        if cid in self.fail_download:
+            raise RuntimeError("HTTP 500")
+        return jpeg()
+
+    def upload_poster(self, cid, data):
+        if cid in self.fail_upload:
+            raise RuntimeError("HTTP 413")
+        Image.open(io.BytesIO(data)).verify()
+        self.uploads[cid] = data
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    items = [
+        {"content_id": "a", "title": "A", "tmdb_id": 1, "poster_url": "/p/a"},
+        {"content_id": "b", "title": "B", "tmdb_id": 2, "poster_url": "/p/b"},
+        {"content_id": "c", "title": "C", "tmdb_id": 3, "poster_url": None},   # no poster in Silo
+        {"title": "No id at all"},                                            # malformed row
+        {"content_id": "d", "title": "D"},                                    # no provider ids
+        {"content_id": "m", "title": "Film", "tmdb_id": 1, "poster_url": "/p/m", "_kind": "movie"},  # same tmdb id, other kind
+    ]
+    silo = FakeSilo(items)
+    monkeypatch.setattr(engine, "silo_client", lambda cfg: silo)
+    data = {"tmdb_id": {"1": {"tracearr.rank": 1, "tracearr.viewers": 5}, "2": {"tracearr.rank": 2, "tracearr.viewers": 3},
+                        "3": {"tracearr.rank": 3, "tracearr.viewers": 4}}}
+
+    def gather(settings, tz):
+        idx = sources.Index()
+        for k, v in data["tmdb_id"].items():
+            idx.add({"tmdb_id": k}, v, "series")
+        return {"tracearr": idx}, {}
+    monkeypatch.setattr(engine, "gather", gather)
+    cfg = store.load_config()
+    store.save_config(cfg)
+    return silo, data
+
+
+def run(**kw):
+    engine.run(**kw)
+    return dict(engine.RUN["summary"])
+
+
+def test_full_cycle(env):
+    silo, data = env
+    s = run()
+    assert set(silo.uploads) == {"a", "b"}, engine.RUN["log"]
+    assert s["applied"] == 2 and s["skipped"] == 1 and s["failed"] == 0
+    assert (store.DATA / "originals" / "a.jpg").exists()
+    # nothing changed: nothing uploaded
+    silo.uploads.clear()
+    assert run()["unchanged"] == 2 and not silo.uploads
+    # the label text changes: re-render from the clean original, not from the overlaid poster
+    data["tmdb_id"]["1"]["tracearr.rank"] = 4
+    assert run()["applied"] == 1 and set(silo.uploads) == {"a"}
+    # a title stops matching: original goes back
+    data["tmdb_id"].pop("2")
+    silo.uploads.clear()
+    s = run()
+    assert s["restored"] == 1 and silo.uploads["b"] == (store.DATA / "originals" / "b.jpg").read_bytes()
+    assert "b" not in store.load_state()
+
+
+def test_failures_are_retried(env):
+    silo, _ = env
+    silo.fail_upload = {"a"}
+    s = run()
+    assert s["failed"] == 1 and "a" not in store.load_state() and "b" in store.load_state()
+    silo.fail_upload = set()
+    assert run()["applied"] == 1 and "a" in store.load_state()
+
+
+def test_download_failure(env):
+    silo, _ = env
+    silo.fail_download = {"b"}
+    s = run()
+    assert s["failed"] == 1 and not (store.DATA / "originals" / "b.jpg").exists()
+
+
+def test_dry_run_uploads_nothing(env):
+    silo, _ = env
+    run(dry=True)
+    assert not silo.uploads and not store.load_state()
+    assert (store.DATA / "previews" / "a.jpg").exists()
+
+
+def test_design_change_rerenders(env):
+    silo, _ = env
+    run()
+    cfg = store.load_config()
+    for ov in cfg["overlays"]:
+        for l in ov["layers"]:
+            if l["type"] == "rect":
+                l["fill"] = "#123456"
+    store.save_config(cfg)
+    silo.uploads.clear()
+    assert run()["applied"] == 2
+
+
+def test_overlay_deleted_restores(env):
+    silo, _ = env
+    run()
+    cfg = store.load_config()
+    cfg["overlays"] = [o for o in cfg["overlays"] if not o["name"].startswith(("Trending on the server", "People watched"))]
+    store.save_config(cfg)
+    assert run()["restored"] == 2
+
+
+def test_missing_backup_is_not_double_overlaid(env):
+    silo, data = env
+    run()
+    (store.DATA / "originals" / "a.jpg").unlink()
+    data["tmdb_id"]["1"]["tracearr.rank"] = 7
+    silo.uploads.clear()
+    s = run()
+    assert s["skipped"] >= 1 and "a" not in silo.uploads
+
+
+def test_restore_all(env):
+    silo, _ = env
+    run()
+    silo.uploads.clear()
+    engine.restore_all()
+    assert set(silo.uploads) == {"a", "b"} and store.load_state() == {}
+
+
+def test_silo_down(env, monkeypatch):
+    def broken(cfg):
+        raise RuntimeError("connection refused")
+    monkeypatch.setattr(engine, "silo_client", broken)
+    run()
+    assert any("connection refused" in l for l in engine.RUN["log"])
+    assert engine.RUN["running"] is False
+
+
+def test_config_round_trip_masks_secrets(env):
+    cfg = store.load_config()
+    cfg["silo"]["api_key"] = "secret-silo"
+    cfg["sources"]["tmdb"]["api_key"] = "secret-tmdb"
+    store.save_config(cfg)
+    pub = store.public_config()
+    assert pub["silo"]["api_key"] == store.SECRET_MASK and pub["sources"]["tmdb"]["api_key"] == store.SECRET_MASK
+    store.save_config(pub)  # the UI sends the masked values back
+    again = store.load_config()
+    assert again["silo"]["api_key"] == "secret-silo" and again["sources"]["tmdb"]["api_key"] == "secret-tmdb"
+    raw = json.loads((store.DATA / "config.json").read_text())
+    assert raw["silo"]["api_key"] == "secret-silo"
+
+
+def test_corrupt_config_and_state(env):
+    (store.DATA / "config.json").write_text("{not json")
+    (store.DATA / "state.json").write_text("[]garbage")
+    cfg = store.load_config()
+    assert cfg["overlays"] and isinstance(store.load_state(), dict)
+
+
+def test_gives_up_when_silo_dies(env, monkeypatch):
+    silo, data = env
+    for i in range(200):
+        silo.items.append({"content_id": f"x{i}", "title": f"X{i}", "tmdb_id": 1000 + i, "poster_url": f"/p/x{i}"})
+        data["tmdb_id"][str(1000 + i)] = {"tracearr.rank": 1, "tracearr.viewers": 9}
+    silo.fail_upload = {f"x{i}" for i in range(200)} | {"a", "b"}
+    s = run()
+    assert s["failed"] < 60 and s.get("not tried", 0) > 100
+    assert any("Stopping" in l for l in engine.RUN["log"])
+
+
+def test_schedule_due():
+    from datetime import date, datetime as dt
+    d = lambda h, m: dt(2026, 12, 18, h, m)
+    sch = {"enabled": True, "time": "04:30", "every_hours": 6, "armed": True}
+    assert engine.due(d(4, 30), 1000, {**sch, "armed": False}, None, 999) is None  # never before a first manual apply
+    assert engine.due(d(4, 30), 1000, sch, None, 999) == "daily"
+    assert engine.due(d(4, 33), 1000, sch, None, 999) == "daily"           # a few minutes late still counts
+    assert engine.due(d(4, 40), 1000, sch, None, 999) is None              # but not long after
+    assert engine.due(d(4, 31), 1000, sch, date(2026, 12, 18), 999) is None  # once a day
+    assert engine.due(d(4, 29), 1000, sch, None, 999) is None
+    assert engine.due(d(12, 0), 6 * 3600 + 10, sch, None, 0) == "interval"
+    assert engine.due(d(12, 0), 100, {**sch, "every_hours": 0}, None, 0) is None
+    assert engine.due(d(4, 30), 1000, {**sch, "enabled": False}, None, 0) is None
+    assert engine.due(d(4, 30), 1000, {**sch, "time": "nonsense"}, None, 999) is None
+    assert engine.due(d(4, 5), 1000, {**sch, "time": "4:05"}, None, 999) == "daily"
+
+
+def test_expired_poster_link_is_refreshed():
+    from app.clients import Silo
+    calls = []
+
+    class S(Silo):
+        def download(self, path):
+            calls.append(path)
+            if "old" in path:
+                raise RuntimeError("HTTP 403")
+            return b"img"
+
+        def fresh_poster_url(self, cid):
+            return "/art/new"
+    s = S("http://x", "k")
+    assert s.download_poster("c1", "/art/old") == b"img" and calls == ["/art/old", "/art/new"]
+
+
+def test_never_backs_up_an_overlaid_poster(env, monkeypatch):
+    from app.render import has_marker, render_to_jpeg
+    silo, _ = env
+    overlaid = render_to_jpeg(jpeg(), [{"type": "rect", "x": 0, "y": 0, "w": 100, "h": 100, "fill": "#f00"}], {})
+    assert has_marker(overlaid) and not has_marker(jpeg())
+    monkeypatch.setattr(silo, "download", lambda url: overlaid)   # Silo already shows one of our posters
+    s = run()
+    assert s["skipped"] >= 2 and not silo.uploads
+    assert not (store.DATA / "originals" / "a.jpg").exists()
+    assert any("already has a Placarrd overlay" in l for l in engine.RUN["log"])

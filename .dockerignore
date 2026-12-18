@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+/data/
+/placarrd/
+.venv/
+tests/
+screens/
+.github/
+*.jpg
+!app/static/samples/*.jpg

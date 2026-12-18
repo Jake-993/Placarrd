@@ -1,0 +1,172 @@
+"""Core logic tests: templating, conditions, overlay choice, render robustness."""
+import io
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app import render  # noqa: E402
+from app.designs import default_overlays  # noqa: E402
+from app.sources import TYPES  # noqa: E402
+from app.templating import check, choose, fill, matches  # noqa: E402
+
+TODAY = date(2026, 12, 18)  # a Friday
+
+
+# ------------------------------------------------------------------ templating
+@pytest.mark.parametrize("text,fields,out", [
+    ("Season {sonarr.premiere_season} {sonarr.premiere_in|when}", {"sonarr.premiere_season": 3, "sonarr.premiere_in": 5}, "Season 3 in 5 days"),
+    ("{sonarr.premiere_in|when}", {"sonarr.premiere_in": 0}, "today"),
+    ("{sonarr.premiere_in|when}", {"sonarr.premiere_in": 1}, "tomorrow"),
+    ("{sonarr.episode_ago|when}", {"sonarr.episode_ago": 1}, "yesterday"),
+    ("{sonarr.episode_ago|when}", {"sonarr.episode_ago": 4}, "4 days ago"),
+    ("{sonarr.premiere_in|date}", {"sonarr.premiere_in": 5}, "WED 23 DEC"),
+    ("{sonarr.episode_ago|date}", {"sonarr.episode_ago": 3}, "TUE 15 DEC"),
+    ("{sonarr.premiere_in|month}", {"sonarr.premiere_in": 20}, "JANUARY 2027"),
+    ("{sonarr.premiere_in|date_long}", {"sonarr.premiere_in": 5}, "23 DECEMBER"),
+    ("{tracearr.viewers} {tracearr.viewers|plural:person:people}", {"tracearr.viewers": 1}, "1 person"),
+    ("{tracearr.viewers} {tracearr.viewers|plural:person:people}", {"tracearr.viewers": 4}, "4 people"),
+    ("{tracearr.rank|ordinal}", {"tracearr.rank": 2}, "2nd"),
+    ("{tracearr.rank|ordinal}", {"tracearr.rank": 11}, "11th"),
+    ("{tracearr.rank|ordinal}", {"tracearr.rank": 23}, "23rd"),
+    ("{radarr.studio|default:Unknown}", {}, "Unknown"),
+    ("{radarr.studio|default:Unknown}", {"radarr.studio": None}, "Unknown"),
+    ("{radarr.tags|join: / }", {"radarr.tags": ["4k", "kids"]}, "4k / kids"),
+    ("{radarr.tags}", {"radarr.tags": ["4k", "kids"]}, "4k, kids"),
+    ("{radarr.downloaded}", {"radarr.downloaded": True}, "yes"),
+    ("{tracearr.plays}", {"tracearr.plays": 3.0}, "3"),
+    # a known field with no value must not leave braces on a poster
+    ("Hi {tracearr.viewers}", {}, "Hi "),
+    ("Hi {tracearr.viewers}", {"tracearr.viewers": None}, "Hi "),
+    # unknown names are left alone so typos are visible in the editor
+    ("{not.a.field}", {}, "{not.a.field}"),
+    ("{bad", {}, "{bad"),
+    ("", {}, ""),
+    (None, {}, ""),
+    ("{sonarr.premiere_in|nonsense}", {"sonarr.premiere_in": 5}, "5"),
+    ("{sonarr.premiere_in|when}", {"sonarr.premiere_in": "abc"}, ""),
+    ("{sonarr.premiere_in|date}", {"sonarr.premiere_in": None}, ""),
+])
+def test_fill(text, fields, out):
+    assert fill(text, fields, TYPES, TODAY) == out
+
+
+# ------------------------------------------------------------------ conditions
+@pytest.mark.parametrize("cond,fields,ok", [
+    ({"field": "a", "op": "lte", "value": "7"}, {"a": 7}, True),
+    ({"field": "a", "op": "lte", "value": "7"}, {"a": 8}, False),
+    ({"field": "a", "op": "lte", "value": "7"}, {}, False),
+    ({"field": "a", "op": "lte", "value": ""}, {"a": 3}, False),
+    ({"field": "a", "op": "between", "value": "3", "value2": "10"}, {"a": 3}, True),
+    ({"field": "a", "op": "between", "value": "3", "value2": "10"}, {"a": 11}, False),
+    ({"field": "a", "op": "between", "value": "3", "value2": ""}, {"a": 5}, False),
+    ({"field": "t", "op": "contains", "value": "4K"}, {"t": ["4k", "kids"]}, True),
+    ({"field": "t", "op": "contains", "value": "4"}, {"t": ["4k"]}, False),  # list items match whole
+    ({"field": "t", "op": "contains", "value": "pix, a24"}, {"t": "A24 Films"}, True),  # text: substring
+    ({"field": "t", "op": "not_contains", "value": "4k"}, {"t": []}, True),
+    ({"field": "t", "op": "not_contains", "value": "4k"}, {}, True),
+    ({"field": "t", "op": "one_of", "value": "season, series"}, {"t": "Series"}, True),
+    ({"field": "t", "op": "eq", "value": "Ended"}, {"t": "ended"}, True),
+    ({"field": "t", "op": "ne", "value": "ended"}, {}, True),
+    ({"field": "a", "op": "exists"}, {"a": 0}, True),
+    ({"field": "a", "op": "exists"}, {"a": []}, False),
+    ({"field": "a", "op": "missing"}, {}, True),
+    ({"field": "b", "op": "true"}, {"b": True}, True),
+    ({"field": "b", "op": "true"}, {"b": False}, False),
+    ({"field": "b", "op": "false"}, {}, True),
+    ({"field": "a", "op": "eq", "value": "2"}, {"a": 2.0}, True),
+    ({"field": "a", "op": "gt", "value": "x"}, {"a": 2}, False),
+])
+def test_check(cond, fields, ok):
+    assert check(cond, fields) is ok
+
+
+def test_matches_and_kind():
+    ov = {"applies": "movie", "match": "all", "conditions": [{"field": "a", "op": "gte", "value": "1"}]}
+    assert matches(ov, {"a": 2}, "movie")
+    assert not matches(ov, {"a": 2}, "series")
+    assert not matches({**ov, "conditions": []}, {"a": 2}, "movie")  # no rules never matches
+    assert not matches({**ov, "conditions": [{"field": "", "op": "lte"}]}, {"a": 2}, "movie")
+    anyov = {**ov, "match": "any", "conditions": [{"field": "a", "op": "gt", "value": 5}, {"field": "b", "op": "exists"}]}
+    assert matches(anyov, {"a": 1, "b": "x"}, "movie")
+
+
+def test_choose_slots_and_order():
+    mk = lambda name, slot, enabled=True: {"name": name, "slot": slot, "enabled": enabled, "applies": "both",
+                                          "conditions": [{"field": "a", "op": "exists"}]}
+    ovs = [mk("off", "Top", False), mk("first", "Top"), mk("second", "top "), mk("corner", "Corner"), mk("noslot", "")]
+    got = [o["name"] for o in choose(ovs, {"a": 1}, "movie")]
+    assert got == ["first", "corner", "noslot"]
+
+
+def test_default_overlays_are_valid():
+    ovs = default_overlays()
+    ids = [o["id"] for o in ovs]
+    assert len(ids) == len(set(ids))
+    for o in ovs:
+        assert o["conditions"], o["name"]
+        for c in o["conditions"]:
+            assert c["field"] in TYPES, (o["name"], c["field"])
+        for l in o["layers"]:
+            for tok in __import__("re").findall(r"\{([a-z0-9_.]+)", l.get("text", "")):
+                assert tok in TYPES, (o["name"], tok)
+
+
+# ------------------------------------------------------------------ render
+def _img(w, h, mode="RGB", fmt="JPEG"):
+    b = io.BytesIO()
+    Image.new(mode, (w, h), (40, 60, 80) if mode == "RGB" else (40, 60, 80, 128)).save(b, fmt)
+    return b.getvalue()
+
+
+ALL_LAYERS = [l for o in default_overlays() for l in o["layers"]]
+
+
+@pytest.mark.parametrize("w,h,mode,fmt", [
+    (1000, 1500, "RGB", "JPEG"), (680, 1000, "RGB", "JPEG"), (2000, 3000, "RGB", "PNG"),
+    (1920, 1080, "RGB", "JPEG"),  # landscape art gets cropped to a poster
+    (300, 1500, "RGB", "JPEG"), (1000, 1500, "RGBA", "PNG"), (1000, 1500, "RGB", "WEBP"),
+    (1000, 1500, "P", "PNG"), (4000, 6000, "RGB", "JPEG"), (10, 15, "RGB", "PNG"),
+])
+def test_render_any_poster(w, h, mode, fmt):
+    src = _img(w, h, mode if mode != "P" else "RGB", fmt) if mode != "P" else (lambda b: (Image.new("P", (w, h)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO())
+    out = render.render_to_jpeg(src, ALL_LAYERS, {"sonarr.premiere_in": 3})
+    im = Image.open(io.BytesIO(out))
+    assert im.format == "JPEG"
+    assert abs(im.size[0] / im.size[1] - 2 / 3) < 0.01
+    assert len(out) < 10 * 1024 * 1024  # Silo's upload limit
+
+
+@pytest.mark.parametrize("layer", [
+    {"type": "rect", "x": 10, "y": 10, "w": 0, "h": 0, "fill": "#fff"},
+    {"type": "rect", "x": 10, "y": 10, "w": -50, "h": -20, "fill": "#fff", "radius": 999},
+    {"type": "ellipse", "x": 10, "y": 10, "w": 0, "h": 100, "fill": "#fff"},
+    {"type": "gradient", "x": 0, "y": 0, "w": 1000, "h": 0, "fill": "#000"},
+    {"type": "text", "x": 0, "y": 0, "w": 0, "h": 0, "text": "hello"},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": ""},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": "x" * 500, "font_size": 400},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": "ÉLÈVE · Ñandú · Привет · 東京 · 🎬", "font_size": 40},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": "tab\tnew\nline", "font_size": 40},
+    {"type": "text", "x": 5000, "y": -5000, "w": 400, "h": 100, "text": "offscreen", "rotation": 370},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": "big", "font_size": 0},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": "neg", "font_size": -10, "letter_spacing": -2000},
+    {"type": "text", "x": 0, "y": 0, "w": 400, "h": 100, "text": "font", "font": "nope", "font_weight": "abc"},
+    {"type": "rect", "x": 0, "y": 0, "w": 100, "h": 100, "fill": "not a colour", "stroke": "#zzz", "stroke_width": 4},
+    {"type": "rect", "x": 0, "y": 0, "w": 100, "h": 100, "fill": "#abc", "opacity": 5},
+    {"type": "rect", "x": 0, "y": 0, "w": 100, "h": 100, "fill": "#abc", "opacity": -1},
+    {"type": "rect", "x": "12", "y": None, "w": "100", "h": 100, "fill": "#abcdef80"},
+    {"type": "mystery", "x": 0, "y": 0, "w": 100, "h": 100},
+    {"type": "text"},
+])
+def test_render_hostile_layers(layer):
+    out = render.render_to_jpeg(_img(1000, 1500), [layer], {})
+    assert Image.open(io.BytesIO(out)).size == (1000, 1500)
+
+
+def test_render_rejects_garbage_bytes():
+    with pytest.raises(Exception):
+        render.render_to_jpeg(b"not an image", [], {})
