@@ -36,6 +36,7 @@ async def lifespan(app):
     from .api import ensure_key
     ensure_key()
     threading.Thread(target=webhooks.worker, daemon=True).start()
+    threading.Thread(target=warm_library, daemon=True).start()
     yield
 
 
@@ -127,8 +128,9 @@ async def put_config(request: Request):
         cfg = await request.json()
     except Exception:
         raise HTTPException(400, "Not valid JSON")
+    before = store.load_config()
     store.save_config(_validate(cfg))
-    _cache.clear()
+    _config_saved(before, store.load_config())
     return store.public_config()
 
 
@@ -199,40 +201,122 @@ def test(source: str):
 
 
 # ---------------------------------------------------------------- library
-_plan_lock = threading.Lock()
+# The slow part of the library is reading Silo's catalog and every source; working out which
+# overlays each title gets from that data is quick. So the two are cached apart: saving an
+# overlay only re-picks overlays, and once the data is old the page is served from it while a
+# fresh copy is fetched behind it, rather than making the page wait for the whole fetch.
+PLAN_TTL = 600
+_plan_lock = threading.Lock()  # many thumbnail requests arrive at once: only one of them fetches
+_rows_lock = threading.Lock()
 
 
-def _plan(refresh: bool = False):
-    fresh = lambda: "plan" in _cache and time.time() - _cache["plan"][0] <= 600
-    if not refresh and fresh():
-        return engine.relabel(_cache["plan"][1], store.load_config())
-    with _plan_lock:  # many thumbnail requests arrive at once: only one of them fetches
-        if not refresh and fresh():
-            return engine.relabel(_cache["plan"][1], store.load_config())
-        cfg = store.load_config()
-        if not cfg["silo"].get("url"):
-            raise HTTPException(502, "Silo isn't set up yet")
-        try:
-            rows, errors = engine.plan(cfg)
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(502, f"Couldn't read Silo: {engine.short_error(e)}")
-        engine.RUN["sources"] = errors
-        _cache["plan"] = (time.time(), rows, errors)
-        return rows
+def _inputs_key(cfg: dict) -> str:
+    """The settings that decide what data is fetched (not the overlays)."""
+    return json.dumps([cfg.get("silo"), cfg.get("sources"), cfg.get("timezone")], sort_keys=True, default=str)
+
+
+def _config_saved(before: dict, after: dict) -> None:
+    if _inputs_key(before) != _inputs_key(after):
+        _cache.clear()  # a different Silo or source: what we have is for the old one
+    else:
+        _cache.pop("rows", None)  # same data, overlays may have changed: re-pick them
+
+
+def _mark_stale() -> None:
+    """Silo is about to change (a run, placeholders removed): fetch afresh on the next look,
+    but keep showing what we have meanwhile."""
+    inp = _cache.get("inputs")
+    if inp:
+        _cache["inputs"] = (0, *inp[1:])
+
+
+def _fetch_inputs(cfg: dict) -> None:
+    if not cfg["silo"].get("url"):
+        raise HTTPException(502, "Silo isn't set up yet")
+    try:
+        items, indexes, errors = engine.fetch_inputs(cfg)
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't read Silo: {engine.short_error(e)}")
+    engine.RUN["sources"] = errors
+    _cache["inputs"] = (time.time(), items, indexes, errors)
+
+
+def _refresh_behind() -> None:
+    if not _plan_lock.acquire(blocking=False):
+        return  # already fetching
+    try:
+        _fetch_inputs(store.load_config())
+    except Exception as e:
+        logging.getLogger("placarrd").warning("library refresh: %s", getattr(e, "detail", e))
+    finally:
+        _plan_lock.release()
+
+
+def _rows() -> tuple[list, dict, dict]:
+    """(rows, rows by content id, source errors) from the cached data."""
+    inp = _cache["inputs"]
+    got = _cache.get("rows")
+    if not got or got[0] is not inp:
+        with _rows_lock:
+            inp, got = _cache["inputs"], _cache.get("rows")
+            if not got or got[0] is not inp:
+                rows = engine.build_rows(store.load_config(), inp[1], inp[2])
+                got = _cache["rows"] = (inp, rows, {r["content_id"]: r for r in rows})
+    engine.relabel(got[1], store.load_config())  # labels set through the API since
+    return got[1], got[2], got[0][3]
+
+
+def cached_row(content_id: str) -> dict | None:
+    """A title from what's already loaded, without fetching anything."""
+    return _rows()[1].get(content_id) if "inputs" in _cache else None
+
+
+def plan_errors() -> dict:
+    """Sources that failed on the last fetch."""
+    return _cache["inputs"][3] if "inputs" in _cache else {}
+
+
+def _plan(refresh: bool = False) -> list:
+    asked = time.time()
+    inp = _cache.get("inputs")
+    if refresh or not inp:
+        with _plan_lock:
+            inp = _cache.get("inputs")
+            if not inp or (refresh and inp[0] < asked):  # another request may have just fetched it
+                _fetch_inputs(store.load_config())
+    elif asked - inp[0] > PLAN_TTL and not _plan_lock.locked():
+        threading.Thread(target=_refresh_behind, daemon=True).start()
+    return _rows()[0]
+
+
+def warm_library() -> None:
+    """At startup, so the first visit doesn't wait for the whole fetch."""
+    try:
+        if store.load_config()["silo"].get("url"):
+            _refresh_behind()
+    except Exception as e:
+        logging.getLogger("placarrd").warning("library warm-up: %s", e)
 
 
 @app.get("/api/library")
-def library(refresh: bool = False):
+def library(request: Request, refresh: bool = False):
     try:
         rows = _plan(refresh)
+        _, _, errors = _rows()
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(502, str(e))
     state = store.load_state()
-    return {"rows": [{**{k: v for k, v in r.items() if k != "poster_url" and not k.startswith("_")},
-                      "applied": state.get(r["content_id"], {}).get("overlays", [])} for r in rows],
-            "errors": _cache["plan"][2]}
+    body = json.dumps({"rows": [{**{k: v for k, v in r.items() if k != "poster_url" and not k.startswith("_")},
+                                 "applied": state.get(r["content_id"], {}).get("overlays", [])} for r in rows],
+                       "errors": errors}, separators=(",", ":"), default=str).encode()
+    headers = {"Vary": "Accept-Encoding"}
+    if len(body) > 1024 and "gzip" in request.headers.get("accept-encoding", ""):
+        import gzip
+        body = gzip.compress(body, 5)  # thousands of titles' data shrinks about tenfold
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 SOURCE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
@@ -246,7 +330,8 @@ def _clean_poster(source: str) -> bytes:
     orig = store.original_path(source)
     if orig.exists():
         return orig.read_bytes()
-    row = next((r for r in _plan() if r["content_id"] == source), None)
+    _plan()
+    row = _rows()[1].get(source)
     if not row or not row.get("poster_url"):
         raise HTTPException(404, "No poster for this title")
     try:
@@ -422,7 +507,7 @@ class RunReq(BaseModel):
 def start_run(req: RunReq, bg: BackgroundTasks):
     if engine.RUN["running"]:
         raise HTTPException(409, "already running")
-    _cache.pop("plan", None)
+    _mark_stale()
     if not req.dry:
         cfg = store.load_config()
         if not cfg["schedule"].get("armed"):
@@ -452,7 +537,7 @@ def remove_placeholders():
     if engine.RUN["running"]:
         raise HTTPException(409, "a run is going; try again when it finishes")
     n = placeholders.remove_all(store.load_config())
-    _cache.pop("plan", None)
+    _mark_stale()
     return {"ok": True, "removed": n}
 
 

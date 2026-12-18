@@ -397,7 +397,7 @@ async function openCollections() {
   drawColNewMenu();
   C.status = await api("/api/collections/status").catch(() => ({}));
   if (!S.library) {
-    try { const res = await api("/api/library"); S.library = res.rows; S.libErrors = res.errors || {}; } catch {}
+    try { const res = await getLibrary(); S.library = res.rows; S.libErrors = res.errors || {}; } catch {}
   }
   if (S.view === "collections") drawCollections();
 }

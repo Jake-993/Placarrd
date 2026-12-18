@@ -518,21 +518,27 @@ FETCHERS = {"sonarr": fetch_sonarr, "radarr": fetch_radarr, "maintainerr": fetch
             "placeholders": fetch_placeholders}
 
 
+def _fetch_one(key: str, c: dict, clock: Clock):
+    try:
+        return FETCHERS[key](c, clock), None
+    except Exception as e:
+        from .engine import short_error
+        log.warning("%s: %s", key, e)
+        return None, short_error(e)
+
+
 def gather(settings: dict, tz: str) -> tuple[dict, dict]:
-    """Fetch every enabled source. Returns ({source: Index}, {source: error})."""
+    """Fetch every enabled source, all at once: the wait is the slowest one, not the sum.
+    Returns ({source: Index}, {source: error})."""
+    from concurrent.futures import ThreadPoolExecutor
     clock = Clock(tz)
-    out, errors = {}, {}
-    for key, fn in FETCHERS.items():
-        c = settings.get(key) or {}
-        if not c.get("enabled"):
-            continue
-        try:
-            out[key] = fn(c, clock)
-        except Exception as e:
-            from .engine import short_error
-            log.warning("%s: %s", key, e)
-            errors[key] = short_error(e)
-    return out, errors
+    keys = [k for k in FETCHERS if (settings.get(k) or {}).get("enabled")]
+    if not keys:
+        return {}, {}
+    with ThreadPoolExecutor(max_workers=len(keys)) as ex:
+        got = dict(zip(keys, ex.map(lambda k: _fetch_one(k, settings[k], clock), keys)))
+    return ({k: idx for k, (idx, err) in got.items() if err is None},
+            {k: err for k, (idx, err) in got.items() if err is not None})
 
 
 def test_source(key: str, c: dict, tz: str) -> dict:
