@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 
 from . import languages, store
 from .sources import _session
@@ -20,6 +21,7 @@ from .sources import _session
 log = logging.getLogger("placarrd")
 LOOKUPS = "lookups.json"
 LOOKUPS_PER_RUN = 40
+GRAB_GRACE = 6 * 3600  # a released title just added (and searched for) gets this long to download before it needs a placeholder
 LOOKUP_RETRY = 7 * 86400  # a title Radarr/Sonarr couldn't find is tried again after a week
 TIMEOUT = 20
 
@@ -124,6 +126,23 @@ def _best(found, e: dict) -> dict | None:
     return None
 
 
+def _out_date(kind: str, f: dict) -> str | None:
+    """When it can be watched at home: a movie's digital release, a show's first air date."""
+    return (f.get("digitalRelease") if kind == "movie" else f.get("firstAired")) or None
+
+
+def is_out(got: dict, now: float | None = None) -> bool:
+    """Out at home yet? Movies follow the digital release date; no date means not out."""
+    when = got.get("out_at")
+    if not when:
+        return False
+    try:
+        t = datetime.fromisoformat(str(when).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return t <= (now or time.time())
+
+
 def entry_key(e: dict) -> str:
     for k in ("tmdb_id", "tvdb_id", "imdb_id"):
         if e.get(k):
@@ -151,6 +170,8 @@ class Resolver:
         """{kind, id, title, year, ids, in_arr, found} for a list entry, or None if it can't be found (yet)."""
         key = entry_key(e)
         hit = self.cache.get(key)
+        if hit and hit.get("found") and "out_at" not in hit and self.budget > 0:
+            hit = None  # remembered before release dates were kept: look it up again
         if hit and (hit.get("found") or time.time() - hit.get("at", 0) < LOOKUP_RETRY):
             return hit if hit.get("found") else None
         kinds = [e["kind"]] if e.get("kind") else ["movie", "series"]
@@ -175,7 +196,7 @@ class Resolver:
                     from .languages import code
                     out = {"found": True, "at": time.time(), "kind": kind, "id": str(ident), "title": f.get("title"),
                            "year": f.get("year"), "ids": ids, "in_arr": bool(f.get("id")), "lookup": f,
-                           "language": code(f.get("originalLanguage"))}
+                           "language": code(f.get("originalLanguage")), "out_at": _out_date(kind, f)}
                     break
         self.cache[key] = out
         self.changed = True
@@ -204,9 +225,7 @@ def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, sa
         if not e.get("language") and got.get("language") and not languages.allowed(col, got["language"]):
             continue  # the list didn't say, Radarr/Sonarr did: not a language this collection wants
         key = f"{got['kind']}:{got['id']}"
-        if m["placeholders"] and len(out["placeholders"]) < m["max_placeholders"]:
-            out["placeholders"].append({"kind": got["kind"], "id": got["id"], "title": got["title"], "year": got.get("year"),
-                                        "ids": got["ids"], "reason": m["label"]})
+        failed = False
         if left and not got.get("in_arr") and key not in out["grabbed"]:
             name = "Radarr" if got["kind"] == "movie" else "Sonarr"
             if dry:
@@ -224,9 +243,26 @@ def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, sa
             except Exception as ex:
                 if "HTTP 400" in str(ex) and "exist" in str(ex).lower():  # added by hand meanwhile
                     out["grabbed"][key] = time.time()
+                else:
+                    failed = True
                 say(f"Collection {col['name']}: couldn't add {got['title']} to {name} ({ex})")
             left -= 1
+        if m["placeholders"] and len(out["placeholders"]) < m["max_placeholders"] and not (not failed and arriving(m, got, out["grabbed"].get(key))):
+            out["placeholders"].append({"kind": got["kind"], "id": got["id"], "title": got["title"], "year": got.get("year"),
+                                        "ids": got["ids"], "reason": m["label"]})
     return out
+
+
+def arriving(m: dict, got: dict, grabbed_at: float | None, now: float | None = None) -> bool:
+    """Should this title download soon anyway, so a placeholder would only be replaced in minutes?
+    Yes when Placarrd adds and searches for missing titles, the title is out (digital release passed), and Placarrd either
+    adds it this run or a later one, or added it less than GRAB_GRACE ago. Titles that aren't out
+    yet, or are still missing after the grace time, get a placeholder."""
+    if not (m["grab"] and m["search"] and is_out(got, now)):
+        return False
+    if grabbed_at:
+        return (now or time.time()) - grabbed_at < GRAB_GRACE
+    return not got.get("in_arr")  # waiting for its turn to be added; one added by hand gets a placeholder
 
 
 def placeholder_wanted(cfg: dict) -> dict:

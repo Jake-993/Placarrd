@@ -638,7 +638,8 @@ function missingSection(col, tick) {
     if (wantsMovies && radarr) out.push(arrPickers(M, "radarr", "Radarr"));
     if (wantsShows && sonarr) out.push(arrPickers(M, "sonarr", "Sonarr"));
     const n = Object.keys(st.grabbed || {}).length;
-    out.push(h("p", { class: "helptext" }, "Only titles Radarr or Sonarr don't have already. Each is added once." + (n ? ` ${n} added so far.` : "")));
+    out.push(h("p", { class: "helptext" }, "Only titles Radarr or Sonarr don't have already. Each is added once." + (n ? ` ${n} added so far.` : "")
+      + (M.placeholders && M.search ? " Titles already out on digital (or aired, for shows) that get added here skip the placeholder, since they should download soon. If one still isn't on Silo 6 hours later, it gets one. Titles not out yet get one straight away." : "")));
   }
   return sec("Missing titles", ...out);
 }
