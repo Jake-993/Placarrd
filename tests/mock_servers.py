@@ -157,6 +157,54 @@ def del_item(cid: str, item: str):
     if item in MEMBERS[cid]: MEMBERS[cid].remove(item)
     return Response(status_code=204)
 
+SECTIONS = {
+    "s1": {"id": "s1", "scope": "home", "section_type": "continue_watching", "title": "Continue Watching", "enabled": True, "featured": False},
+    "s2": {"id": "s2", "scope": "home", "section_type": "next_up", "title": "Next Up", "enabled": True, "featured": False},
+    "s3": {"id": "s3", "scope": "home", "section_type": "recently_added", "title": "Recently Added in Shows", "enabled": True, "featured": True},
+    "s4": {"id": "s4", "scope": "home", "section_type": "trending", "title": "Trending worldwide", "enabled": False, "featured": False},
+    "s5": {"id": "s5", "scope": "library", "library_id": "films", "section_type": "recently_added", "title": "Recently Added", "enabled": True, "featured": False},
+}
+ORDER = {"home": ["s1", "s2", "s3", "s4"], "library:films": ["s5"], "library:tv": []}
+
+def _okey(scope, library_id): return "home" if scope == "home" else f"library:{library_id}"
+
+@app.get("/api/v2/admin/sections")
+def sections(scope: str = "home", library_id: str | None = None):
+    ids = ORDER.get(_okey(scope, library_id), [])
+    return {"items": [SECTIONS[i] for i in ids]}
+
+@app.get("/api/v2/admin/sections/order")
+def sections_order(scope: str = "home", library_id: str | None = None):
+    return {"scope": scope, "library_id": library_id, "ordered_ids": ORDER.get(_okey(scope, library_id), [])}
+
+@app.put("/api/v2/admin/sections/order")
+async def put_sections_order(request: Request, scope: str = "home", library_id: str | None = None):
+    ORDER[_okey(scope, library_id)] = (await request.json())["ordered_ids"]
+    return {"ok": True}
+
+@app.post("/api/v2/admin/sections")
+async def create_section(request: Request):
+    body = await request.json(); sid = f"s{len(SECTIONS) + 100}"
+    if body.get("featured"):
+        for x in SECTIONS.values():
+            if _okey(x["scope"], x.get("library_id")) == _okey(body["scope"], body.get("library_id")): x["featured"] = False
+    SECTIONS[sid] = {"id": sid, **body}; ORDER.setdefault(_okey(body["scope"], body.get("library_id")), []).append(sid)
+    return SECTIONS[sid]
+
+@app.patch("/api/v2/admin/sections/{sid}")
+async def patch_section(sid: str, request: Request):
+    body = await request.json(); x = SECTIONS[sid]
+    if body.get("featured"):
+        for y in SECTIONS.values():
+            if _okey(y["scope"], y.get("library_id")) == _okey(x["scope"], x.get("library_id")): y["featured"] = False
+    x.update(body); return x
+
+@app.delete("/api/v2/admin/sections/{sid}")
+def delete_section(sid: str):
+    x = SECTIONS.pop(sid, None)
+    if x: ORDER[_okey(x["scope"], x.get("library_id"))].remove(sid)
+    return Response(status_code=204)
+
 @app.get("/api/v2/profiles")
 def profiles(): return {"items": [{"id": "p1", "name": "Main"}]}
 

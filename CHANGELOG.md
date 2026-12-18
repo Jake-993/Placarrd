@@ -7,6 +7,11 @@ and release notes can be updated from one place. Each pull request adds its line
 ## Unreleased
 
 ### Added
+- Collections can have a row on Silo's Home and on their library pages, with a name, a size and
+  the hero banner. A Rows on Silo tab shows every row on each page, Silo's own included, and saves
+  a new order on Silo as soon as you drag one. (#12)
+- Collections can show only between dates each year or on certain weekdays; outside them the
+  collection is hidden and its rows are switched off. (#12)
 - Collections: keep server collections on Silo up to date from rules (any value from any source,
   with a sort and a maximum) or from TMDB charts, TMDB lists and MDBList lists that Silo syncs
   itself. Starter collections, a live preview from your library, a Collections page

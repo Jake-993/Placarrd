@@ -115,9 +115,13 @@ There are two kinds:
 
 For each collection you choose its libraries (or let Placarrd use the libraries its titles are in), whether it shows on the Collections tab, and whether it hides while nothing matches.
 
+**Rows.** A collection can also get a row on Silo's Home, on its library pages, or both, with its own name and size, and it can be the page's hero banner. The **Rows on Silo** tab lists every row on Home and each library page, Silo's own included, in the order everyone sees. Drag a row (or use the arrows) and the new order is saved on Silo straight away. Silo's own rows can be switched on and off there too. Each profile can still hide or move rows for itself in Silo.
+
+**When it shows.** Always, between dates every year (for example 1 to 26 December, or 20 December to 2 January), or on certain weekdays. Outside those times the collection is hidden and its rows are switched off.
+
 Placarrd tags everything it creates and only ever changes or deletes its own collections. Switching one off or deleting it removes it from Silo at the next sync. If a Home or library row in Silo still uses it, Silo won't delete it, so Placarrd hides it instead.
 
-Every action is also an HTTP endpoint under `/api/collections` (list, add, change, delete, preview, titles, starters, status and sync).
+Every action is also an HTTP endpoint under `/api/collections` (list, add, change, delete, preview, titles, starters, status, sync, and the rows on each page with their order).
 
 ## Runs and safety
 
