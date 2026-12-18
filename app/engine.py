@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import collections, placeholders, store
+from . import collections, labels, placeholders, store
 from .clients import Silo
 from .render import fill_template, has_marker, render_to_jpeg
 from .sources import gather
@@ -118,17 +118,36 @@ def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
         alt = fields.get("radarr.added_ago", fields.get("sonarr.added_ago"))
         if alt is not None:
             fields["silo.added_ago"] = alt
+    got = labels.fields(str(it["content_id"]), kind, ids)
+    if got:
+        matched.append("api")
+        fields.update(got)
     if fields.get("placeholder.active"):
         fields.pop("silo.added_ago", None)  # a placeholder isn't really new on Silo
     chosen = choose(cfg["overlays"], fields, kind)
-    return {"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"),
+    return {"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"), "ids": ids,
             "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
             "library_ids": [str(x) for x in it.get("library_ids") or []],
             "overlays": [o["id"] for o in chosen]}
 
 
+def relabel(rows: list[dict], cfg: dict) -> list[dict]:
+    """Bring cached rows up to date with labels set since they were read (no network needed)."""
+    stamp = labels.stamp()
+    for row in rows:
+        if row.get("_labels") == stamp:
+            continue
+        f = {k: v for k, v in row["fields"].items() if not k.startswith("api.")}
+        f.update(labels.fields(str(row["content_id"]), row["kind"], row.get("ids") or {}))
+        row["fields"] = f
+        row["sources"] = [s for s in row["sources"] if s != "api"] + (["api"] if "api.labels" in f else [])
+        row["overlays"] = [o["id"] for o in choose(cfg["overlays"], f, row["kind"])]
+        row["_labels"] = stamp
+    return rows
+
+
 # What the last full plan saw, so a webhook can refresh one title without re-reading everything.
-LAST = {"indexes": None}
+LAST = {"indexes": None, "full": False}  # full: every source, not just the non-*arr ones a webhook reads
 SILO_IDS = "silo_ids.json"
 
 
@@ -144,7 +163,7 @@ def plan(cfg: dict) -> tuple[list[dict], dict]:
         if cfg["silo"].get("movies" if kind == "movie" else "series", True):
             items += [(kind, it) for it in silo.list_items(kind, lib)]
     indexes, errors = gather(cfg["sources"], cfg["timezone"])
-    LAST["indexes"] = indexes
+    LAST.update(indexes=indexes, full=True)
     from .sources import Clock
     clock = Clock(cfg["timezone"])
     rows, where = [], {}
