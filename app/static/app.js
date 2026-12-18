@@ -651,7 +651,7 @@ function syncInspector() {
 }
 
 /* ---------------------------------------------------------------- overlays */
-const KIND = { movie: "Films", series: "Shows", both: "Films & shows" };
+const KIND = { movie: "Movies", series: "Shows", both: "Movies & shows" };
 function summary(ov) {
   const cs = (ov.conditions || []).filter((c) => c.field);
   if (!cs.length) return "No rules yet — it won't show anywhere";
@@ -844,7 +844,7 @@ function drawRules() {
     h("div", { class: "row" }, h("label", {}, "Name"), name),
     h("div", { class: "row" }, h("label", {}, "Slot"), slot, h("datalist", { id: "slotList" }, slots.map((s) => h("option", { value: s })))),
     h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows. Different slots stack."),
-    h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Films"], ["series", "Shows"], ["both", "Both"]]))));
+    h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]]))));
 
   const list = h("div", { class: "conds" });
   const f = previewFields();
@@ -905,7 +905,7 @@ async function loadSources() {
   sel.innerHTML = "";
   sel.append(h("optgroup", { label: "Samples" },
     h("option", { value: "sample:series" }, "Descent (show)"),
-    h("option", { value: "sample:movie" }, "Saltwater (film)")));
+    h("option", { value: "sample:movie" }, "Saltwater (movie)")));
   try {
     const res = await api("/api/library");
     S.library = res.rows; S.libErrors = res.errors || {};
@@ -927,10 +927,10 @@ async function loadSources() {
 /* searchable poster picker (the hidden #source select stays the source of truth) */
 const PK = { items: [], hi: 0, shown: [] };
 function pickerItems() {
-  const samples = [{ id: "sample:series", title: "Descent", sub: "Sample show", group: "Samples" }, { id: "sample:movie", title: "Saltwater", sub: "Sample film", group: "Samples" }];
+  const samples = [{ id: "sample:series", title: "Descent", sub: "Sample show", group: "Samples" }, { id: "sample:movie", title: "Saltwater", sub: "Sample movie", group: "Samples" }];
   const lib = (S.library || []).slice().sort((a, b) => (b.overlays.length - a.overlays.length) || (a.title || "").localeCompare(b.title || ""))
     .map((r) => ({ id: r.content_id, title: r.title || "?", group: "Your library",
-      sub: [r.year, r.kind === "movie" ? "Film" : "Show"].filter(Boolean).join(" · "), ovs: r.overlays.map(ovName).join(", ") }));
+      sub: [r.year, r.kind === "movie" ? "Movie" : "Show"].filter(Boolean).join(" · "), ovs: r.overlays.map(ovName).join(", ") }));
   return [...lib, ...samples];
 }
 function drawPickerList() {
@@ -1022,7 +1022,7 @@ function drawLibrary() {
     });
     tb.append(h("tr", { class: S.libSel === r.content_id ? "on" : "", onclick: () => libPreview(r) },
       h("td", {}, h("img", { class: "thumb", loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=90` })),
-      h("td", {}, r.title, h("span", { class: "yr" }, `${r.year || ""} · ${r.kind === "movie" ? "Film" : "Show"}`)),
+      h("td", {}, r.title, h("span", { class: "yr" }, `${r.year || ""} · ${r.kind === "movie" ? "Movie" : "Show"}`)),
       h("td", {}, chips.length ? h("div", { class: "chips" }, chips) : h("span", { class: "why" }, "—")),
       h("td", { class: "src-mini" }, r.sources.join(" · ") || "—"),
       h("td", { class: "silo-now" }, siloNow(r))));
@@ -1131,7 +1131,7 @@ function drawSettings() {
     h("p", { class: "about" }, "Where posters are read from and uploaded to. Needs an admin API key."),
     field(c.silo, "url", "Address", "text", "e.g. http://192.168.1.20:8090"),
     field(c.silo, "api_key", "API key", "secret"),
-    field(c.silo, "series", "Shows", "bool"), field(c.silo, "movies", "Films", "bool"),
+    field(c.silo, "series", "Shows", "bool"), field(c.silo, "movies", "Movies", "bool"),
     field(c.silo, "library_id", "Library ID", "text", "Optional. Empty means every library."),
     field(c.silo, "auth_header", "Auth header"), field(c.silo, "auth_prefix", "Auth prefix", "text", "Defaults: Authorization / “Bearer ”."),
     testBtn("silo")));
@@ -1223,7 +1223,7 @@ function zoomCard(ov) {
       h("div", { class: "zl" }, "Says"),
       texts.map((t) => h("div", { class: "zt" }, h("b", {}, fill(t, v) || "(empty)"), t.includes("{") ? h("code", {}, t) : null)),
       h("div", { class: "zl" }, "Where"),
-      h("p", {}, `${{ movie: "Films", series: "Shows", both: "Films and shows" }[ov.applies] || "Films and shows"} · ${ov.slot || "Main"} position`),
+      h("p", {}, `${{ movie: "Movies", series: "Shows", both: "Movies and shows" }[ov.applies] || "Movies and shows"} · ${ov.slot || "Main"} position`),
       h("p", { class: "zp" }, pick ? (pick.real ? `Preview: ${pick.row.title}, which gets this today.` : `Preview: ${pick.row.title}, with example values. Nothing in your library matches right now.`) : "Preview uses a sample poster and example values."),
       n.ok ? null : h("p", { class: "zw" }, `Needs ${n.missing.join(n.any ? " or " : " and ")}`)));
 }
@@ -1321,7 +1321,7 @@ function wizTemplates(body) {
     const card = h("button", { class: "wiz-tcard" + (on ? " on" : "") + (n.ok ? "" : " off"), disabled: !n.ok,
       title: n.ok ? "" : `Needs ${n.missing.join(n.any ? " or " : " and ")}`,
       onclick: () => { W.chosen.has(o.id) ? W.chosen.delete(o.id) : W.chosen.add(o.id); card.classList.toggle("on", W.chosen.has(o.id)); count(); } },
-      zoomable(miniPoster(o), o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Films", series: "Shows", both: "Films & shows" }[o.applies]} · ${o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
+      zoomable(miniPoster(o), o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Movies", series: "Shows", both: "Movies & shows" }[o.applies]} · ${o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
     return card;
   }));
   const note = h("p", { class: "wiz-dim" });
@@ -1362,7 +1362,7 @@ function wizWhen(body) {
       : /rank/.test(c.field) && c.op === "lte" ? `Titles ranked 1 to ${n || "?"} get it.` : "";
   };
   refresh();
-  const kinds = h("div", { class: "seg" }, [["series", "Shows"], ["movie", "Films"], ["both", "Both"]].filter(([k]) => m.kind === "both" || k === m.kind)
+  const kinds = h("div", { class: "seg" }, [["series", "Shows"], ["movie", "Movies"], ["both", "Both"]].filter(([k]) => m.kind === "both" || k === m.kind)
     .map(([k, t]) => h("button", { class: d.applies === k ? "on" : "", onclick: () => { d.applies = k; drawWizard(); } }, t)));
   body.push(h("h1", {}, "When should it show?"),
     h("div", { class: "wiz-sentence" }, h("span", {}, "Show it when "), h("b", {}, m.label), osel,
@@ -1512,7 +1512,7 @@ function drawWizard() {
       wizField(c.silo, "url", "Address", "text", "http://192.168.1.20:8090"),
       wizField(c.silo, "api_key", "API key", "secret"),
       h("p", { class: "wiz-dim" }, SILO_HELP),
-      h("div", { class: "wiz-row" }, h("span", { class: "wiz-lab" }, "Overlay"), wizField(c.silo, "series", "Shows", "bool"), wizField(c.silo, "movies", "Films", "bool")),
+      h("div", { class: "wiz-row" }, h("span", { class: "wiz-lab" }, "Overlay"), wizField(c.silo, "series", "Shows", "bool"), wizField(c.silo, "movies", "Movies", "bool")),
       h("details", { class: "wiz-adv" }, h("summary", {}, "Advanced"),
         wizField(c.silo, "library_id", "Library ID", "text", "Empty means every library"),
         wizField(c.silo, "auth_header", "Auth header", "text", "Authorization"),
