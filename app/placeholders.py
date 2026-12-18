@@ -348,6 +348,52 @@ def remove_all(cfg: dict) -> int:
     return n
 
 
+# ------------------------------------------------------------------ keep them unwatched
+PLAYS = "placeholder_plays.json"
+
+
+def clear_plays(silo, rows: list[dict], say=log.info) -> int:
+    """Anyone who played a placeholder gets its watched mark and resume point cleared,
+    so it never sits in Continue Watching or shows as watched. Returns profiles cleared."""
+    rows = [r for r in rows if (r.get("fields") or {}).get("placeholder.active")]
+    seen = store._read(PLAYS, {})
+    seen = {k: v for k, v in (seen if isinstance(seen, dict) else {}).items() if k in {r["content_id"] for r in rows}}
+    if not rows:
+        store._write(PLAYS, seen)
+        return 0
+    own = silo.own_profiles()
+    tokens, cleared = {}, 0
+    try:
+        for r in rows:
+            cid = r["content_id"]
+            plays = silo.plays(cid, series=r.get("kind") == "series", ended_after=seen.get(cid))
+            who = {(str(p.get("user_id")), str(p.get("profile_id"))) for p in plays if p.get("profile_id")}
+            for user, profile in sorted(who):
+                try:
+                    if profile in own:
+                        silo.unwatch(cid, profile)
+                    else:
+                        if user not in tokens:
+                            tokens[user] = silo.impersonate(user)
+                        silo.unwatch(cid, profile, tokens[user])
+                    cleared += 1
+                except Exception as e:
+                    from .engine import short_error
+                    say(f"couldn't clear the placeholder play of {r.get('title')} for a profile: {short_error(e)}")
+                    break  # try again next run (seen isn't moved on)
+            else:
+                ends = [p.get("ended_at") for p in plays if p.get("ended_at")]
+                if ends:
+                    seen[cid] = max(ends)
+    finally:
+        for t in tokens.values():
+            silo.end_impersonation(t)
+        store._write(PLAYS, seen)
+    if cleared:
+        say(f"Placeholders: cleared {cleared} watched mark{'s' if cleared != 1 else ''} / resume point{'s' if cleared != 1 else ''}")
+    return cleared
+
+
 # ------------------------------------------------------------------ as a data source
 def fetch(c: dict, clock: Clock) -> Index:
     """Overlay fields for the titles that are placeholders right now."""
