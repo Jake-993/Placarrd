@@ -89,6 +89,81 @@ def sync_all(bg: BackgroundTasks, req: SyncReq | None = None):
     return _start_sync(bool(req and req.dry), bg)
 
 
+# ---------------------------------------------------------------- rows on Silo's pages
+def _silo():
+    cfg = store.load_config()
+    if not cfg["silo"].get("url"):
+        raise HTTPException(502, "Silo isn't set up yet")
+    return engine.silo_client(cfg)
+
+
+def _silo_call(fn, *a):
+    try:
+        return fn(*a)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, engine.short_error(e))
+
+
+def _scope(scope: str, library_id: str | None) -> tuple[str, str | None]:
+    if scope not in ("home", "library"):
+        raise HTTPException(400, "scope is home or library")
+    if scope == "library" and not library_id:
+        raise HTTPException(400, "library_id is needed for a library page")
+    return scope, (library_id if scope == "library" else None)
+
+
+@router.get("/rows", summary="The rows on Silo's Home or a library page, in order, marking Placarrd's")
+def rows(scope: str = "home", library_id: str | None = None):
+    scope, lib = _scope(scope, library_id)
+    silo = _silo()
+    secs = _silo_call(silo.sections, scope, lib)
+    order = _silo_call(silo.section_order, scope, lib)
+    ours = {}
+    for key, st in collections.load_state().items():
+        for sec_id in (st.get("rows") or {}).values():
+            ours[str(sec_id)] = key
+    names = {c["id"]: c["name"] for c in store.load_config().get("collections") or []}
+    by_id = {str(x.get("id")): x for x in secs}
+    ids = [i for i in order if i in by_id] + [i for i in by_id if i not in order]
+    return {"scope": scope, "library_id": lib, "rows": [
+        {"id": i, "title": by_id[i].get("title") or by_id[i].get("section_type"), "type": by_id[i].get("section_type"),
+         "enabled": by_id[i].get("enabled", True), "featured": bool(by_id[i].get("featured")),
+         "collection": ours.get(i), "collection_name": names.get(ours.get(i))} for i in ids]}
+
+
+class OrderReq(BaseModel):
+    scope: str = "home"
+    library_id: str | None = None
+    ordered_ids: list[str]
+
+
+@router.put("/rows/order", summary="Reorder every row on Silo's Home or a library page")
+def order_rows(req: OrderReq):
+    scope, lib = _scope(req.scope, req.library_id)
+    silo = _silo()
+    have = set(_silo_call(silo.section_order, scope, lib))
+    if set(req.ordered_ids) != have:
+        raise HTTPException(409, "The rows on Silo changed. Reload and try again.")
+    _silo_call(silo.set_section_order, scope, lib, req.ordered_ids)
+    return rows(scope, lib)
+
+
+class RowPatch(BaseModel):
+    enabled: bool | None = None
+    featured: bool | None = None
+
+
+@router.patch("/rows/{row_id}", summary="Switch a row on or off, or make it the page's hero banner")
+def patch_row(row_id: str, req: RowPatch):
+    body = {k: v for k, v in req.model_dump().items() if v is not None}
+    if not body:
+        raise HTTPException(400, "Nothing to change")
+    _silo_call(_silo().update_section, row_id, body)
+    return {"ok": True}
+
+
 @router.get("/{cid}", summary="One collection")
 def get_collection(cid: str):
     for c in list_collections():
