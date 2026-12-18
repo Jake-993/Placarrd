@@ -160,3 +160,8 @@ def test_page_addresses_serve_the_app(client, path):
 @pytest.mark.parametrize("path", ["/api/nope", "/nope", "/app/main"])
 def test_other_missing_paths_stay_404(client, path):
     assert client.get(path).status_code == 404
+
+
+def test_ui_files_are_revalidated(client):
+    for path in ("/", "/app.js", "/app.css"):
+        assert client.get(path).headers.get("cache-control") == "no-cache", path

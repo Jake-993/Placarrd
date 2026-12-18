@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
-from . import engine, placeholders, store
+from . import engine, placeholders, store, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -32,6 +32,8 @@ _cache: dict = {}
 @asynccontextmanager
 async def lifespan(app):
     threading.Thread(target=engine.scheduler, daemon=True).start()
+    webhooks.ensure_token()
+    threading.Thread(target=webhooks.worker, daemon=True).start()
     yield
 
 
@@ -45,7 +47,7 @@ async def basic_auth(request: Request, call_next):
     import hmac
     import os
     user, pw = os.environ.get("PLACARRD_USERNAME", ""), os.environ.get("PLACARRD_PASSWORD", "")
-    if pw:
+    if pw and not request.url.path.startswith("/api/webhook/"):  # webhooks carry their own token instead
         got = request.headers.get("authorization", "")
         ok = False
         if got.lower().startswith("basic "):
@@ -57,6 +59,17 @@ async def basic_auth(request: Request, call_next):
         if not ok:
             return Response("Login required", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Placarrd"'})
     return await call_next(request)
+
+
+@app.middleware("http")
+async def fresh_ui(request: Request, call_next):
+    """Browsers otherwise keep an old app.js after an update and miss fixes.
+    no-cache still lets them reuse it when the ETag hasn't changed."""
+    resp = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".js", ".css", ".html")):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 # ---------------------------------------------------------------- config
@@ -88,7 +101,7 @@ def _validate(cfg) -> dict:
         ov["layers"] = [l for l in ov["layers"] if isinstance(l, dict)]
         if not isinstance(ov.get("sample"), dict):
             ov["sample"] = {}
-    for key in ("silo", "sources", "schedule"):
+    for key in ("silo", "sources", "schedule", "webhooks"):
         if key in cfg and not isinstance(cfg[key], dict):
             raise HTTPException(400, f"“{key}” must be an object")
     return cfg
@@ -389,7 +402,7 @@ def start_run(req: RunReq, bg: BackgroundTasks):
         if not cfg["schedule"].get("armed"):
             cfg["schedule"]["armed"] = True  # first real apply: the schedule may take over from here
             store.save_config(cfg)
-    bg.add_task(engine.run, req.dry, req.force)
+    bg.add_task(engine.run, req.dry, req.force, 120)
     return {"ok": True}
 
 
@@ -417,12 +430,42 @@ def remove_placeholders():
     return {"ok": True, "removed": n}
 
 
+# ---------------------------------------------------------------- Sonarr / Radarr webhooks
+@app.post("/api/webhook/{arr}")
+async def webhook(arr: str, request: Request, token: str = ""):
+    if arr not in ("sonarr", "radarr"):
+        raise HTTPException(404, "Use /api/webhook/sonarr or /api/webhook/radarr")
+    if not webhooks.token_ok(token):
+        raise HTTPException(401, "Wrong or missing token. Copy the address from Placarrd → Settings → Webhooks")
+    if not (store.load_config().get("webhooks") or {}).get("enabled", True):
+        raise HTTPException(409, "Webhooks are switched off in Placarrd → Settings")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "Not valid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Not a Sonarr or Radarr event")
+    return webhooks.receive(arr, body)
+
+
+@app.get("/api/webhooks")
+def webhook_status():
+    return {"token": webhooks.ensure_token(), "pending": webhooks.pending(), "events": list(webhooks.EVENTS)}
+
+
+@app.post("/api/webhooks/token")
+def webhook_new_token():
+    return {"token": webhooks.new_token()}
+
+
 @app.get("/api/run")
 def run_status():
     return engine.RUN
 
 
 app.mount("/fonts", StaticFiles(directory=ROOT.parent / "fonts"), name="fonts")
+
+
 class AppFiles(StaticFiles):
     """The web app's files, plus index.html for the app's page addresses (/designer/new-season,
     /settings/sonarr, /setup/silo...) so a refresh or a shared link opens that page.
