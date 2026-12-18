@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Placarrd</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 24'%3E%3Crect width='16' height='24' rx='1' fill='%23e3a33c'/%3E%3Crect y='17' width='16' height='4' fill='%23111'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <header class="top">
@@ -17,7 +17,7 @@
     <button data-view="activity">Activity</button>
     <button data-view="settings">Settings</button>
   </nav>
-  <a class="running" id="runningChip" href="#" data-goto="activity" style="display:none"></a>
+  <a class="running" id="runningChip" href="/activity" style="display:none"></a>
   <div class="conn" id="conn"></div>
   <div class="top-actions">
     <span class="dirty" id="dirty">Unsaved changes</span>
@@ -79,7 +79,7 @@
         </div>
       </div>
       <div class="setup" id="setup" style="display:none">
-        <b>Not connected to Silo yet.</b> You can design on the sample posters now. <a href="#" data-goto="settings">Add your Silo and other services</a> to preview your own library and start applying overlays.
+        <b>Not connected to Silo yet.</b> You can design on the sample posters now. <a href="/settings">Add your Silo and other services</a> to preview your own library and start applying overlays.
       </div>
       <div class="canvas-wrap" id="canvasWrap">
         <div class="poster" id="poster">
@@ -225,7 +225,7 @@
 </main>
 
 <div class="toast" id="toast"></div>
-<script src="app.js"></script>
-<script src="collections.js"></script>
+<script src="/app.js"></script>
+<script src="/collections.js"></script>
 </body>
 </html>
