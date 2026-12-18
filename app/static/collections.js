@@ -28,7 +28,7 @@ function newCollection(p = {}) {
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "" },
     window: { mode: "always", ranges: [], days: [] },
     ...JSON.parse(JSON.stringify(p)),
-    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", status: "all", ...(p.list || {}) },
+    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", hours: 24, status: "all", ...(p.list || {}) },
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "", ...(p.rows || {}) },
     window: { mode: "always", ranges: [], days: [], ...(p.window || {}) },
     missing: { ...MISSING_DEFAULTS, ...(p.missing || {}) } };
@@ -288,15 +288,13 @@ function drawColEditor() {
       rows.push(languagePicker(col, L.provider));
       rows.push(listOrder(col));
     }
-    const sch = h("select", {}, [["hourly", "Every hour"], ["daily", "Every day"], ["weekly", "Every week"]].map(([v, t]) => h("option", { value: v, selected: L.schedule === v }, t)));
-    sch.onchange = () => { L.schedule = sch.value; markDirty(); };
-    rows.push(h("div", { class: "row" }, h("label", {}, readByUs(col) ? "Read it" : "Refresh"), sch));
+    rows.push(listEvery(col));
     rows.push(h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }),
       h("span", { class: "why" }, readByUs(col) ? (perUser(col) ? "titles each (0 keeps all)" : "titles (0 keeps all)") : "titles at most")));
     box.append(sec("List", ...rows,
       h("p", { class: "helptext" }, readByUs(col)
-        ? "Placarrd reads this list on that schedule and keeps a collection on Silo of the titles you already have, in the order above. Titles you don't have are listed under Today."
-        : "Silo reads this list itself on that schedule and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
+        ? "Placarrd reads this list that often and keeps a collection on Silo of the titles you already have, in the order above. Titles you don't have are listed under Today."
+        : "Silo reads this list itself that often and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
   }
 
   const tick = (obj, key, label, help) => h("label", { class: "check", title: help || "" },
@@ -375,6 +373,28 @@ function languagePicker(col, provider) {
       colSeg(col, "languages_mode", [["only", "Only these"], ["not", "Not these"]])),
     h("div", { class: "lang-pick" }, chips, h("div", { class: "lang-search" }, input, menu)),
     h("p", { class: "helptext" }, said + where)];
+}
+/* ---- how often a list is read again */
+const EVERY = [[1, "Every hour"], [3, "Every 3 hours"], [6, "Every 6 hours"], [12, "Every 12 hours"], [24, "Every 24 hours"], [168, "Every week"]];
+function listEvery(col) {
+  const L = col.list;
+  if (!L.hours) L.hours = { hourly: 1, daily: 24, weekly: 168 }[L.schedule] || 24;
+  delete L.schedule;
+  const custom = C.everyCustom === col.id || !EVERY.some(([n]) => n === L.hours);
+  const sel = h("select", {}, [...EVERY.map(([n, t]) => h("option", { value: n, selected: !custom && L.hours === n }, t)),
+    h("option", { value: "custom", selected: custom }, "Every … hours")]);
+  sel.onchange = () => {
+    if (sel.value === "custom") C.everyCustom = col.id;
+    else { C.everyCustom = null; L.hours = +sel.value; }
+    markDirty(); drawColEditor();
+    if (sel.value === "custom") document.getElementById("everyHours")?.focus();
+  };
+  const num = custom ? h("input", { id: "everyHours", type: "number", min: 1, max: 720, step: 1, value: L.hours, style: "width:80px",
+    onchange: (e) => { L.hours = Math.max(1, Math.min(720, Math.round(+e.target.value) || 24)); e.target.value = L.hours; markDirty(); } }) : null;
+  const runs = +(S.cfg.schedule?.every_hours || 0);
+  const slow = readByUs(col) && runs && L.hours < runs
+    ? h("p", { class: "helptext" }, `Placarrd itself runs every ${runs} hours (Settings → Schedule), so this list is read at those runs. Press “Read the list again” to read it now.`) : null;
+  return [h("div", { class: "row" }, h("label", {}, readByUs(col) ? "Read it" : "Refresh"), sel, num, num ? h("span", { class: "why" }, "hours") : null), slow];
 }
 /* ---- the order a list collection's titles go in */
 const LIST_ORDERS = [["", "asc", "The list's order"], ["silo.added_ago", "asc", "Recently added to Silo"], ["silo.released_ago", "asc", "Newest release"],

@@ -27,8 +27,27 @@ log = logging.getLogger("placarrd")
 SOURCE = "placarrd"
 STATE_FILE = "collections.json"
 IMPORTED = ("tmdb", "tmdb-list", "mdblist")  # lists Silo imports and refreshes itself
-SCHEDULES = {"hourly": "@hourly", "daily": "@daily", "weekly": "@weekly"}
-REFRESH = {"hourly": 3600, "daily": 86400, "weekly": 7 * 86400}  # how often Placarrd re-reads a list
+LEGACY_HOURS = {"hourly": 1, "daily": 24, "weekly": 168}  # the old named schedules
+MAX_HOURS = 720
+
+
+def every_hours(lst: dict) -> int:
+    """How many hours between reads of a list: list.hours, else the old named schedule, else a day."""
+    try:
+        n = int(float(lst.get("hours")))
+    except (TypeError, ValueError):
+        n = LEGACY_HOURS.get(lst.get("schedule"), 24)
+    return max(1, min(MAX_HOURS, n))
+
+
+def cron_for(hours: int) -> str:
+    """A five-field cron for Silo's own synced lists (Silo takes no @hourly-style names)."""
+    if hours < 24:
+        return f"0 */{hours} * * *" if hours > 1 else "0 * * * *"
+    days = round(hours / 24)
+    if days == 7:
+        return "0 3 * * 1"
+    return "0 3 * * *" if days <= 1 else f"0 3 */{min(days, 31)} * *"
 LIST_CACHE = "lists.json"
 TMDB_PRESETS = {
     "trending": "Trending", "popular": "Popular", "top_rated": "Top rated", "now_playing": "Now playing",
@@ -79,7 +98,7 @@ def normalise(col: dict) -> dict:
                  "media_type": lst.get("media_type") if lst.get("media_type") in ("all", "movie", "tv") else "all",
                  "time_window": "week" if lst.get("time_window") == "week" else "day",
                  "url": str(lst.get("url") or "").strip(),
-                 "schedule": lst.get("schedule") if lst.get("schedule") in SCHEDULES else "daily",
+                 "hours": every_hours(lst),
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
     c["missing"] = missing_titles.defaults(c.get("missing"))
     c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
@@ -290,7 +309,7 @@ def read_list(col: dict, sources: dict, force: bool = False) -> dict:
     sig = _list_sig(col)
     had = cache.get(col["id"]) if isinstance(cache.get(col["id"]), dict) else {}
     had = had if had.get("sig") == sig else {}
-    if had and not force and time.time() - had.get("read", 0) < REFRESH.get(col["list"]["schedule"], 86400):
+    if had and not force and time.time() - had.get("read", 0) < col["list"]["hours"] * 3600 - 60:
         return {"entries": had.get("entries") or [], "read": had.get("read"), "error": None}
     try:
         entries = lists.read(col["list"], sources, max(col["limit"] or 0, 100))
@@ -343,9 +362,13 @@ def save_state(st: dict) -> None:
         store._write(STATE_FILE, st)
 
 
-def _signature(col: dict) -> str:
-    """What Silo was asked to import: a change means delete and import again."""
-    blob = json.dumps({"l": col["list"], "lim": col["limit"], "libs": col["libraries"]}, sort_keys=True)
+def _signature(col: dict, legacy: bool = False) -> str:
+    """What Silo was asked to import: a change means delete and import again. How often it
+    syncs isn't part of it (that's patched in place). legacy: as signed before list.hours."""
+    lst = {k: v for k, v in col["list"].items() if k != "hours"}
+    if legacy:
+        lst["schedule"] = {v: k for k, v in LEGACY_HOURS.items()}.get(col["list"]["hours"], "daily")
+    blob = json.dumps({"l": lst, "lim": col["limit"], "libs": col["libraries"]}, sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
 
@@ -650,7 +673,7 @@ class Sync:
         lst = col["list"]
         if lst["provider"] != "tmdb" and not lst["url"]:
             raise ValueError("paste a list link first")
-        if found and prev.get("sig") and prev["sig"] != sig:
+        if found and prev.get("sig") and prev["sig"] not in (sig, _signature(col, legacy=True)):
             # the list itself changed: Silo can't re-point an import, so start it again
             self._remove(found, col["id"])
             found = None
@@ -661,7 +684,7 @@ class Sync:
             libs = self.library_ids_for(col, [], None)
             body = {"title": col["name"], "description": col["description"], "library_ids": libs,
                     "management_source": SOURCE, "management_key": col["id"],
-                    "sync_schedule": SCHEDULES.get(lst["schedule"], "@daily")}
+                    "sync_schedule": cron_for(lst["hours"])}
             if col["limit"]:
                 body["limit"] = col["limit"]
             if lst["provider"] == "tmdb":
@@ -684,6 +707,8 @@ class Sync:
             patch["visibility"] = vis
         if (found.get("description") or "") != col["description"]:
             patch["description"] = col["description"]
+        if found.get("sync_schedule") and found["sync_schedule"] != cron_for(lst["hours"]):
+            patch["sync_schedule"] = cron_for(lst["hours"])
         if patch:
             self.silo.update_collection(str(found["id"]), patch)
             self.counts["updated"] += 1
