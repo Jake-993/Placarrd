@@ -1,0 +1,29 @@
+# API
+
+Everything Placarrd's pages do is also available to other programs through a REST API at `/api/v1`: Home Assistant, n8n, Homepage or Uptime Kuma widgets, scripts and other *arr tools. The full reference, where you can also try each call, is at **`http://<placarrd-host>:7272/api/docs`** (the OpenAPI spec is at `/api/v1/openapi.json`).
+
+**Key.** Find it in **Settings → API** (or set your own with `PLACARRD_API_KEY`). Send it as an `X-Api-Key` header, `Authorization: Bearer <key>`, or `?apikey=` for tools that only take an address. The API works with its key even when `PLACARRD_USERNAME`/`PLACARRD_PASSWORD` are set. `/api/v1/health` needs no key.
+
+| Area | What you can do |
+|---|---|
+| System | `GET /health`, `GET /status` (run state, counts, service health: cheap enough to poll), test connections, field list, rotate the key |
+| Overlays | List, add, change, switch on or off, reorder, delete, preview on any poster, export and import |
+| Library | List and search titles (by kind, overlay, label, TMDB/TVDB/IMDb id), read every field, get the clean or previewed poster, refresh one title now |
+| Labels | Put a label on a title, with optional text and expiry, by Silo id or TMDB/TVDB/IMDb id |
+| Runs | Start a run or dry run, follow its progress and log, restore every original poster |
+| Settings | Read and change Silo, schedule, webhook and service settings |
+| Placeholders, webhooks, images | List and remove placeholders, get the webhook addresses and recent events, upload and delete images |
+| Collections | List, add, change, delete, preview and sync collections |
+| Backup | Export everything (settings, overlays, images, labels) as one file and restore it |
+
+**Labels** let another program decide what a poster says. For example, when someone requests a movie:
+
+```bash
+curl -X PUT -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
+  http://placarrd:7272/api/v1/titles/movie/tmdb/603/labels/requested \
+  -d '{"text": "Requested by Sam", "expires_in_days": 14}'
+```
+
+Give an overlay the rule **Labels set through the API contains requested** and the text `{api.text}` (or `{api.text.requested}`), and the poster is redrawn within seconds. A label can be set before the title is on Silo, and an expired one is dropped by the next run. `{api.expires_in|when}` shows how long it has left.
+
+Within v1, endpoints and fields are only ever added, never renamed or removed.
