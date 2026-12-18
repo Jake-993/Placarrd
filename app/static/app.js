@@ -541,6 +541,68 @@ function layerAction(act) {
   markDirty(); drawAll();
 }
 
+/* ------------------------------------------------------------ copy to
+   Copy a layer or rules into another overlay, or start a new overlay from them. */
+const clone = (x) => JSON.parse(JSON.stringify(x));
+function copyMenu(btnLabel, title, apply, cls = "") {
+  const menu = h("div", { class: "menu " + cls });
+  const btn = h("button", { class: "tool", type: "button", title }, btnLabel);
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    const open = !menu.classList.contains("open");
+    $$(".menu").forEach((x) => x.classList.remove("open"));
+    if (!open) return;
+    menu.replaceChildren(
+      h("button", { type: "button", onclick: () => { menu.classList.remove("open"); apply(null); } }, "+ A new overlay"),
+      h("div", { class: "menu-sep" }, "Add to"),
+      ...S.cfg.overlays.filter((o) => o.id !== S.ovId).map((o) => h("button", { type: "button", onclick: () => { menu.classList.remove("open"); apply(o); } },
+        h("span", { class: "mn" }, o.name), h("span", { class: "ms" }, o.slot || "Main"))));
+    menu.classList.add("open");
+  };
+  menu.addEventListener("click", (e) => e.stopPropagation());
+  return h("div", { class: "menu-wrap copy-to" }, btn, menu);
+}
+/* a new overlay next to the current one, opened in the editor */
+function newOverlayFrom(parts, side) {
+  const me = cur();
+  const ov = { name: `${me.name} copy`, enabled: true, slot: me.slot || "Main", applies: me.applies || "both", match: me.match || "all",
+    conditions: [{ field: "", op: "lte", value: "" }], layers: preset("pill"), sample: {}, ...clone(parts) };
+  ov.id = uid(); ov.layers.forEach((l) => (l.id = uid()));
+  const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
+  S.cfg.overlays.splice(i + 1, 0, ov);
+  S.ovId = ov.id; S.sel = null; S.side = side;
+  return ov;
+}
+/* copy layers: null target makes a new overlay with just these layers */
+function copyLayers(ls, target) {
+  if (!ls.length) return toast("This overlay has no layers to copy", true);
+  snapshot();
+  const copies = clone(ls).map((l) => ({ ...l, id: uid() }));
+  let to = target;
+  if (!to) to = newOverlayFrom({ layers: copies, sample: clone(cur().sample || {}) }, "rules");
+  else { to.layers.push(...copies); S.ovId = to.id; S.side = "design"; }
+  S.sel = copies.length === 1 ? copies[0].id : null;
+  markDirty(); drawAll();
+  toast(target ? `Added ${copies.length === 1 ? copies[0].name || "the layer" : `${copies.length} layers`} to ${to.name}, in the same place. Ctrl Z to undo.`
+    : "New overlay made from the design. Give it its own rules. Ctrl Z to undo.");
+}
+/* copy rules (conditions): null target makes a new overlay with these rules and a blank design */
+function copyRules(cs, target) {
+  const good = cs.filter((c) => c.field);
+  if (!good.length) return toast("Pick a value for the rule first", true);
+  snapshot();
+  const me = cur();
+  let to = target;
+  if (!to) to = newOverlayFrom({ conditions: clone(good), match: me.match || "all", applies: me.applies || "both" }, "design");
+  else {
+    to.conditions = (to.conditions || []).filter((c) => c.field).concat(clone(good));
+    S.ovId = to.id; S.side = "rules";
+  }
+  markDirty(); drawAll();
+  toast(target ? `Added ${good.length === 1 ? "the rule" : `${good.length} rules`} to ${to.name}. Ctrl Z to undo.`
+    : "New overlay made with these rules. Design it here. Ctrl Z to undo.");
+}
+
 /* ------------------------------------------------------------ inspector */
 const bound = []; // [input, layerKey, formatter]
 function numF(l, key, label, step = 1, title) {
@@ -772,9 +834,14 @@ function overlayAction(act) {
 }
 async function drawNewMenu() {
   const m = $("#newOvMenu");
-  const presets = await api("/api/presets");
+  const presets = S.presets ||= await api("/api/presets");
   m.innerHTML = "";
   m.append(h("button", { onclick: () => addOverlay({ name: "New overlay", slot: "Top", applies: "both", match: "all", conditions: [{ field: "", op: "lte", value: "" }], layers: preset("pill"), sample: {} }) }, "Blank overlay"));
+  const me = cur();
+  m.append(h("div", { class: "menu-sep" }, `From ${me.name}`));
+  m.append(h("button", { onclick: () => { snapshot(); newOverlayFrom({ layers: clone(me.layers), sample: clone(me.sample || {}) }, "rules"); markDirty(); drawAll(); } }, "Its design, new rules"));
+  m.append(h("button", { onclick: () => { snapshot(); newOverlayFrom({ conditions: clone(me.conditions || []), match: me.match, applies: me.applies }, "design"); markDirty(); drawAll(); } }, "Its rules, new design"));
+  m.append(h("button", { onclick: () => overlayAction("dup") }, "Both (duplicate)"));
   m.append(h("div", { class: "menu-sep" }, "From a starter"));
   for (const p of presets) m.append(h("button", { onclick: () => addOverlay(p) }, p.name));
 }
@@ -915,7 +982,9 @@ function drawRules() {
     const src = m && !srcOn(m.source) ? h("div", { class: "off" }, `${m.source_name} is off — turn it on in Settings.`) : null;
     const now = c.field ? h("div", { class: "now" }, `${srcRow() ? "This title" : "Preview"}: ${plain(f[c.field]) || "no value"} ${c.field && check(c, f) ? "✓" : "✗"}`) : null;
     list.append(h("div", { class: "cond" },
-      h("button", { class: "tool x", title: "Remove", onclick: () => { snapshot(); ov.conditions.splice(i, 1); markDirty(); drawRules(); drawOverlays(); drawCanvas(); drawPreviewData(); } }, "Remove"),
+      h("div", { class: "cond-tools" },
+        copyMenu("Copy to", "Copy this rule to another overlay, or start a new one with it", (to) => copyRules([c], to), "right"),
+        h("button", { class: "tool x", title: "Remove", onclick: () => { snapshot(); ov.conditions.splice(i, 1); markDirty(); drawRules(); drawOverlays(); drawCanvas(); drawPreviewData(); } }, "Remove")),
       fsel, needsVal ? h("div", { class: c.op === "between" ? "two" : "" }, osel, h("div", { class: c.op === "between" ? "two" : "" },
         valIn("value", unit || "value"), c.op === "between" ? valIn("value2", "and") : null)) : osel, src, now));
   });
@@ -924,7 +993,8 @@ function drawRules() {
     noRules ? h("p", { class: "warn" }, "Add at least one condition. An overlay without rules never appears on a poster.") : null,
     h("div", { class: "row" }, h("label", {}, "Match"), seg("match", [["all", "All of these"], ["any", "Any of these"]])),
     h("div", { style: "margin-top:10px" }, list),
-    h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { snapshot(); ov.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawRules(); } }, "Add a condition")));
+    h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { snapshot(); ov.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawRules(); } }, "Add a condition"),
+    noRules ? null : h("div", { class: "rules-copy" }, copyMenu("Copy all rules to…", "Copy every rule here to another overlay, or start a new overlay with them", (to) => copyRules(ov.conditions, to), "up"))));
 }
 function setSide(side) {
   S.side = side;
@@ -947,7 +1017,7 @@ function drawCopyMenu() {
   }
 }
 
-function drawAll() { setSide(S.side); drawOverlays(); drawRules(); drawLayers(); drawInspector(); drawPreviewData(); drawCanvas(); drawCopyMenu(); }
+function drawAll() { setSide(S.side); drawOverlays(); drawRules(); drawLayers(); drawInspector(); drawPreviewData(); drawCanvas(); drawCopyMenu(); if (S.presets) drawNewMenu(); }
 
 /* -------------------------------------------------------------- sources */
 // the designer and the library page both ask for the library as the page opens: share one request
@@ -2123,6 +2193,8 @@ async function init() {
   document.addEventListener("click", () => $$(".menu").forEach((x) => x.classList.remove("open")));
   $$("#addMenu button").forEach((b) => (b.onclick = () => { addLayers(b.dataset.add); setSide("design"); syncUrl(false); }));
   $$(".layer-tools button").forEach((b) => (b.onclick = () => layerAction(b.dataset.act)));
+  $(".layer-tools").append(copyMenu("Copy to", "Copy the selected layer (or every layer, if none is selected) to another overlay, or start a new overlay with it",
+    (to) => copyLayers(selLayer() ? [selLayer()] : layers(), to), "right"));
   $$(".rail-tools button[data-ov]").forEach((b) => (b.onclick = () => overlayAction(b.dataset.ov)));
   $("#libRefresh").onclick = () => loadLibrary(true);
   $("#libSearch").oninput = () => { drawLibrary(); syncUrl(false); };
