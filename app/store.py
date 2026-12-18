@@ -59,6 +59,7 @@ def default_config() -> dict:
         "timezone": os.environ.get("TZ", "UTC"),
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
         "webhooks": {"enabled": True, "token": ""},  # Sonarr/Radarr → Connect → Webhook; token made on first start
+        "updates": {"auto_check": True},  # look for a newer version (on GitHub) when the app opens
         "api": {"key": ""},  # the public REST API's key (/api/v1); made on first start
         "overlays": default_overlays(),
         "collections": [],

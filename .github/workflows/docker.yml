@@ -37,5 +37,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PLACARRD_COMMIT=${{ github.sha }}
+            PLACARRD_BUILT=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+            PLACARRD_CHANNEL=${{ github.ref_type == 'tag' && 'release' || 'main' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

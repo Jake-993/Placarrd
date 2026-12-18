@@ -1,0 +1,36 @@
+name: Release
+
+# Push a tag such as v1.1.0 to publish a GitHub release. The image itself is built by
+# "Build and publish image"; this checks the tag matches app/version.py and copies that
+# version's section of CHANGELOG.md into the release notes, which Settings → Updates shows.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches app/version.py
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have=$(python3 -c "import re;print(re.search(r'VERSION = \"([^\"]+)\"', open('app/version.py').read())[1])")
+          if [ "$want" != "$have" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match VERSION $have in app/version.py"; exit 1
+          fi
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '
+            /^## / { if (on) exit; h=$2; sub(/^v/,"",h); if (h==v || h".0"==v || h".0.0"==v) { on=1; next } }
+            on { print }' CHANGELOG.md > notes.md || true
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          cat notes.md
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "Placarrd $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

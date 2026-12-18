@@ -1,0 +1,12 @@
+name: Checks
+
+on:
+  pull_request:
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Changelog fragments are well formed
+        run: python3 scripts/changelog.py check
