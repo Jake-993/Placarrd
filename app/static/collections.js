@@ -4,6 +4,12 @@
 const C = { id: null, starters: null, status: {}, libs: null, libErr: "" };
 const cols = () => (S.cfg.collections ||= []);
 const curCol = () => cols().find((c) => c.id === C.id) || cols()[0];
+function colSlug(c) {
+  const base = slugify(c.name) || c.id;
+  const same = cols().filter((o) => slugify(o.name) === base);
+  return same.length > 1 ? `${base}-${same.indexOf(c) + 1}` : base;
+}
+const findCol = (key) => cols().find((c) => colSlug(c) === key || c.id === key);
 const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top rated", now_playing: "Now playing (movies)",
   upcoming: "Upcoming (movies)", airing_today: "Airing today (shows)", on_the_air: "On the air (shows)" };
 
@@ -58,7 +64,7 @@ function drawColRail() {
   for (const col of cols()) {
     const sw = h("button", { class: "switch" + (col.enabled ? " on" : ""), title: col.enabled ? "On" : "Off", onclick: (e) => {
       e.stopPropagation(); col.enabled = !col.enabled; markDirty(); drawCollections(); } });
-    ol.append(h("li", { class: (col.id === C.id ? "on" : "") + (col.enabled ? "" : " off"), onclick: () => { C.id = col.id; drawCollections(); } },
+    ol.append(h("li", { class: (col.id === C.id ? "on" : "") + (col.enabled ? "" : " off"), onclick: () => { C.id = col.id; drawCollections(); syncUrl(true); } },
       h("span", { class: "nm" }, col.name), sw, h("span", { class: "eg" }, colSummary(col))));
   }
   if (!cols().length) ol.append(h("li", { class: "empty-li" }, h("span", { class: "eg" }, "No collections yet")));
@@ -80,7 +86,7 @@ async function drawColNewMenu() {
   const m = $("#newColMenu");
   m.innerHTML = "";
   C.starters ||= await api("/api/collections/starters").catch(() => []);
-  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; cols().push(c); C.id = c.id; markDirty(); drawCollections(); m.classList.remove("open"); };
+  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; cols().push(c); C.id = c.id; markDirty(); drawCollections(); syncUrl(true); m.classList.remove("open"); };
   m.append(h("button", { onclick: () => add({}) }, "Blank collection"));
   const groups = [["From your services", C.starters.filter((s) => s.kind === "rules")], ["Lists Silo keeps up to date", C.starters.filter((s) => s.kind === "list")]];
   for (const [label, items] of groups) {
@@ -103,7 +109,7 @@ function colSeg(col, key, opts, sub) {
 function colInput(obj, key, attrs = {}, redraw = false) {
   const x = h(attrs.textarea ? "textarea" : "input", { type: "text", ...attrs, textarea: null });
   x.value = obj[key] ?? "";
-  x.addEventListener("input", () => { obj[key] = attrs.type === "number" ? (x.value === "" ? 0 : Number(x.value)) : x.value; markDirty(); drawColRail(); if (!redraw) drawColPreview(); });
+  x.addEventListener("input", () => { obj[key] = attrs.type === "number" ? (x.value === "" ? 0 : Number(x.value)) : x.value; markDirty(); drawColRail(); if (!redraw) drawColPreview(); if (key === "name") syncUrl(false); });
   if (redraw) x.addEventListener("change", drawCollections);
   return x;
 }
@@ -260,7 +266,6 @@ function drawCollections() {
   $("#colSub").textContent = n ? `${n} collection${n === 1 ? "" : "s"} on · synced to Silo on every run` : "Shelves of titles on Silo, kept up to date on every run.";
 }
 async function openCollections() {
-  S.view = "collections";
   drawCollections();
   loadSiloLibraries();
   drawColNewMenu();

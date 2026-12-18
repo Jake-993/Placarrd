@@ -177,6 +177,7 @@ In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull
 ## Things to know
 
 - **Uploading a poster locks it in Silo.** That's how Silo treats manual artwork. While Placarrd manages a show, change its artwork in Placarrd rather than in Silo. If you change it in Silo anyway, run **Restore all** first so Placarrd's backups stay correct.
+- Every page has its own address, so refreshing keeps you where you are and you can link straight to a page: `/designer/leaving-soon` (an overlay, by name; add `/design` for its Design tab), `/library/<title id>`, `/activity`, `/settings/sonarr` (any section: `silo`, a service, `schedule`) and `/setup/silo` (a setup step).
 - Everything lives in `/data`: `config.json`, `state.json`, `originals/`. Keep that volume.
 - Silo's API is young. If your build uses a different auth header for API keys, set **Auth header** and **Auth prefix** in Settings.
 - Tautulli only sees Plex. If you watch on Silo, use Tracearr for watch stats, since it monitors Silo directly.
@@ -196,10 +197,11 @@ Tests:
 
 ```bash
 pip install pytest httpx
-pytest tests/                 # 130 tests: templating, rules, every source parser, runs with injected failures, API, rendering edge cases
+pytest tests/                 # 160+ tests: templating, rules, every source parser, runs with injected failures, API, rendering edge cases
 python tests/parity.py        # the editor's JS and the server's Python agree on ~950 template and rule cases
 python tests/browser_check.py # drives every editor control in Chrome (needs the app + mock servers running, and Playwright)
 python tests/wizard_check.py scratch  # walks the setup wizard and designs a first overlay (start with an empty data folder)
+python tests/routes_check.py  # every page's address: clicking, refresh, Back and pasted links (needs a set-up app + mock servers)
 MOCK_SCALE=3000 python tests/mock_servers.py 9100   # load test: 6,000+ titles
 ```
 
