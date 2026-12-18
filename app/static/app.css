@@ -262,6 +262,7 @@ textarea { width: 100%; resize: vertical; min-height: 34px; font-family: var(--m
 .upd-list li { padding: 5px 0; border-bottom: 1px solid #1d1b19; }
 .upd-list .mono { color: var(--dim); margin-right: 4px; }
 .upd-notes { white-space: pre-wrap; font: 12.5px/1.55 var(--ui); color: var(--text); margin: 0 0 10px; max-height: 340px; overflow: auto; }
+.upd-hint { color: var(--dim); font-size: 11.5px; margin: 8px 0 6px; }
 .upd-links { margin-bottom: 8px; color: var(--muted); }
 @media (max-width: 760px) {
   .set-layout { flex-direction: column; }
