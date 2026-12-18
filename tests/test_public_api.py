@@ -309,3 +309,25 @@ def test_copy_layers_and_rules(env):
     assert c.post("/api/v1/overlays/req/copy", json={"rules": [5]}).status_code == 404
     assert c.post("/api/v1/overlays/req/copy", json={"layers": ["nope"]}).status_code == 404
     assert c.post("/api/v1/overlays/req/copy", json={"to": "nope", "rules": "all"}).status_code == 404
+
+def test_overlay_preview_with_others(env, monkeypatch):
+    _, c = env
+    drawn = []
+    monkeypatch.setattr(public, "render_to_jpeg", lambda img, layers, fields, quality=88: drawn.append(layers) or b"jpg")
+    ovs = {o["id"]: o for o in c.get("/api/v1/overlays").json()}
+    n_req, n_base = len(ovs["req"]["layers"]), len(ovs["base"]["layers"])
+    assert c.get("/api/v1/overlays/req/preview").status_code == 200
+    assert len(drawn[-1]) == n_req
+    assert c.get("/api/v1/overlays/req/preview?with=base").status_code == 200
+    assert drawn[-1] == ovs["base"]["layers"] + ovs["req"]["layers"]  # higher in the list draws on top
+    assert c.get("/api/v1/overlays/req/preview?with=nope").status_code == 404
+    # same slot: left out, since only one of them shows on a poster
+    c.post("/api/v1/overlays", json={"id": "alt", "name": "Alt", "slot": "Top", "layers": [{"type": "rect"}]})
+    c.get("/api/v1/overlays/req/preview?with=alt,base")
+    assert len(drawn[-1]) == n_req + n_base
+    c.patch("/api/v1/overlays/alt", json={"show_with": ["req", "gone"]})
+    assert c.get("/api/v1/overlays/alt").json()["show_with"] == ["req"]  # unknown ids are dropped
+    c.get("/api/v1/overlays/req/preview?with=alt")
+    assert len(drawn[-1]) == n_req + 1  # paired, so the same slot is fine
+    c.get("/api/v1/overlays/base/preview?content_id=sample:movie&with=auto")
+    assert len(drawn[-1]) == n_base

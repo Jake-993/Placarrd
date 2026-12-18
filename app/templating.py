@@ -178,16 +178,24 @@ def matches(overlay: dict, fields: dict, kind: str) -> bool:
     return all(results) if overlay.get("match", "all") == "all" else any(results)
 
 
+def paired(a: dict, b: dict) -> bool:
+    """Whether two overlays are set to show together, even in the same slot."""
+    return b.get("id") in (a.get("show_with") or []) or a.get("id") in (b.get("show_with") or [])
+
+
 def choose(overlays: list[dict], fields: dict, kind: str) -> list[dict]:
-    """One overlay per slot: the first matching one in list order."""
-    taken, out = set(), []
+    """One overlay per slot: the first matching one in list order, plus any later
+    matches in that slot that are set to show with that first one."""
+    taken: dict[str, list[dict]] = {}
+    out = []
     for ov in overlays:
         if not ov.get("enabled", True):
             continue
         slot = (ov.get("slot") or "Main").strip().lower()
-        if slot in taken:
+        there = taken.get(slot, [])
+        if there and not paired(ov, there[0]):
             continue
         if matches(ov, fields, kind):
-            taken.add(slot)
+            taken.setdefault(slot, []).append(ov)
             out.append(ov)
     return out

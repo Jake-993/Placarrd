@@ -34,6 +34,7 @@ from . import __version__, engine, labels, placeholders, store, updates, version
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import SAMPLES, SOURCES
+from .templating import paired
 
 API_VERSION = "1"
 
@@ -103,7 +104,7 @@ ERRORS = {401: {"model": Error, "description": "Missing or wrong API key"}}
 TAGS = [
     {"name": "System", "description": "Health, status and connections to Silo and the other services."},
     {"name": "Overlays", "description": "The overlay designs: their rules (when they show) and layers (what they draw). "
-                                        "Order matters: an overlay higher in the list draws on top, and only the first match in each slot is used."},
+                                        "Order matters: an overlay higher in the list draws on top, and only the first match in each slot is used, unless overlays are set to show together (show_with)."},
     {"name": "Library", "description": "Titles on Silo, the data Placarrd has for each and the overlays they get. "
                                        "Refresh one title without a full run."},
     {"name": "Labels", "description": "Tags that other programs put on a title, such as “requested” with the text “Requested by Sam”, "
@@ -307,7 +308,8 @@ class Overlay(BaseModel):
     id: str
     name: str
     enabled: bool = True
-    slot: str = Field("Main", description="Only the first matching overlay in each slot is used")
+    slot: str = Field("Main", description="Only the first matching overlay in each slot is used, plus any matching ones linked to it (show_with)")
+    show_with: list[str] = Field([], description="Ids of overlays that may still show with this one when they share its slot. Works both ways: listing it on either overlay is enough.")
     applies: Literal["movie", "series", "both"] = "both"
     match: Literal["all", "any"] = Field("all", description="Whether every rule or any rule must match")
     conditions: list[Condition] = []
@@ -321,6 +323,7 @@ class OverlayIn(BaseModel):
     name: str
     enabled: bool = True
     slot: str = "Main"
+    show_with: list[str] = Field([], description="Ids of overlays that may still show with this one when they share its slot. Works both ways: listing it on either overlay is enough.")
     applies: Literal["movie", "series", "both"] = "both"
     match: Literal["all", "any"] = "all"
     conditions: list[Condition] = []
@@ -333,6 +336,7 @@ class OverlayPatch(BaseModel):
     name: Optional[str] = None
     enabled: Optional[bool] = None
     slot: Optional[str] = None
+    show_with: Optional[list[str]] = None
     applies: Optional[Literal["movie", "series", "both"]] = None
     match: Optional[Literal["all", "any"]] = None
     conditions: Optional[list[Condition]] = None
@@ -502,17 +506,34 @@ def delete_overlay(overlay_id: str):
     return Response(status_code=204)
 
 
-@overlays.get("/{overlay_id}/preview", summary="Draw one overlay on a poster", responses={**JPEG, 404: {"model": Error}})
-def preview_overlay(overlay_id: str, content_id: str = Query("sample:series", description="A Silo title id, or sample:series / sample:movie")):
-    """Uses that title's real data when it's a Silo title, and sample values otherwise. Nothing is uploaded."""
-    _, ov = _find_overlay(store.load_config(), overlay_id)
-    fields = dict(SAMPLES)
+def _slot(ov: dict) -> str:
+    return (ov.get("slot") or "Main").strip().lower()
+
+
+@overlays.get("/{overlay_id}/preview", summary="Draw one overlay on a poster, alone or with others", responses={**JPEG, 404: {"model": Error}})
+def preview_overlay(overlay_id: str,
+                    content_id: str = Query("sample:series", description="A Silo title id, or sample:series / sample:movie"),
+                    with_: str = Query("", alias="with", description="Other overlays to draw with it, to check how they line up: "
+                                       "`auto` for the ones this title gets now, or overlay ids separated by commas. "
+                                       "Ones in the same slot as this overlay are left out, since only one of them shows on a poster, unless the two are set to show together (show_with). Empty: this overlay alone")):
+    """Uses that title's real data when it's a Silo title, and sample values otherwise. Overlays higher in the list draw on top. Nothing is uploaded."""
+    cfg = store.load_config()
+    _, ov = _find_overlay(cfg, overlay_id)
+    fields, row = dict(SAMPLES), None
     if not content_id.startswith("sample:"):
         ui._plan()
         row = ui.cached_row(content_id)
         if row:
             fields = row["fields"]
-    return Response(render_to_jpeg(ui._clean_poster(content_id), ov["layers"], fields, quality=88), media_type="image/jpeg")
+    want = {w.strip() for w in with_.split(",") if w.strip()}
+    if "auto" in want:
+        want = set(row["overlays"]) if row else set()
+    unknown = want - {o["id"] for o in cfg["overlays"]}
+    if unknown:
+        raise HTTPException(404, f"No overlay with id {sorted(unknown)[0]}")
+    chosen = [o for o in cfg["overlays"] if o["id"] == overlay_id or (o["id"] in want and (_slot(o) != _slot(ov) or paired(o, ov)))]
+    layers = engine.layers_for(chosen)
+    return Response(render_to_jpeg(ui._clean_poster(content_id), layers, fields, quality=88), media_type="image/jpeg")
 
 
 # ------------------------------------------------------------------ Library

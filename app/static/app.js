@@ -41,7 +41,7 @@ function toast(msg, bad = false) {
 /* ------------------------------------------------------------------ state */
 const S = {
   cfg: null, meta: null, ovId: null, sel: null,
-  source: "sample:series", mode: "edit", stacked: true, side: "rules", view: "designer", setSec: null,
+  source: "sample:series", mode: "edit", side: "rules", view: "designer", setSec: null,
   undo: [], dirty: false, library: null, libErrors: {}, libSel: null, override: {},
   autoSwitch: (() => { try { return localStorage.getItem("placarrd.autoSwitch") !== "0"; } catch { return true; } })(),
 };
@@ -155,13 +155,16 @@ function matches(ov, f, kind) {
   const r = cs.map((c) => check(c, f));
   return ov.match === "any" ? r.some(Boolean) : r.every(Boolean);
 }
+/* set to show together, even in the same slot (either side can list the other) */
+const paired = (a, b) => (a.show_with || []).includes(b.id) || (b.show_with || []).includes(a.id);
 function choose(f, kind) {
-  const taken = new Set(), out = [];
+  const taken = new Map(), out = [];
   for (const ov of S.cfg.overlays) {
     if (!ov.enabled) continue;
     const slot = (ov.slot || "Main").trim().toLowerCase();
-    if (taken.has(slot)) continue;
-    if (matches(ov, f, kind)) { taken.add(slot); out.push(ov); }
+    const there = taken.get(slot) || [];
+    if (there.length && !paired(ov, there[0])) continue; // joins only if linked to the slot's winner
+    if (matches(ov, f, kind)) { taken.set(slot, [...there, ov]); out.push(ov); }
   }
   return out;
 }
@@ -298,12 +301,11 @@ function hugged(ls, v) {
     return { ...raw, x, w };
   }).map((l) => (box[l.id] && l.type === "text" ? { ...l, ...box[l.id] } : l));
 }
-/* the overlays drawn together for this preview, bottom first */
-function stackFor(f) {
+/* the overlays drawn together for this preview, bottom first: this one and the ones ticked under Shows with */
+const sameSlot = (a, b) => (a.slot || "Main").trim().toLowerCase() === (b.slot || "Main").trim().toLowerCase();
+function stackFor() {
   const me = cur();
-  if (!S.stacked) return [me];
-  const chosen = choose(f, previewKind()).filter((o) => o.id !== me.id && (o.slot || "").toLowerCase() !== (me.slot || "").toLowerCase());
-  const all = [...chosen, me];
+  const all = [...S.cfg.overlays.filter((o) => o.id !== me.id && paired(o, me)), me];
   all.sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
   return all;
 }
@@ -943,6 +945,56 @@ function opsFor(type) {
     list: ["contains", "not_contains", "exists", "missing"], bool: ["true", "false"] }[type] || all.map((o) => o[0]);
   return all.filter(([k]) => allow.includes(k));
 }
+/* Shows with: overlays ticked here show with this one, on Silo (even in the same slot)
+   and in the preview. A pair works if either overlay lists the other. */
+function openShowWith(open) {
+  S.swOpen = open;
+  const w = $("#swWrap");
+  if (w) w.classList.toggle("open", open);
+}
+function showWithRow(ov) {
+  const others = S.cfg.overlays.filter((o) => o.id !== ov.id);
+  const label = h("span", { class: "t" });
+  const btn = h("button", { class: "stack-btn sw-btn", type: "button" }, label);
+  const sync = () => {
+    const mine = others.filter((o) => paired(ov, o));
+    label.textContent = mine.length ? mine.map((o) => o.name).join(", ") : "None";
+    btn.classList.toggle("on", mine.length > 0);
+  };
+  const item = (o) => {
+    const box = h("input", { type: "checkbox", tabindex: "-1" });
+    const tags = [h("span", { class: "slot" }, o.slot || "Main")];
+    if (!o.enabled) tags.push(h("span", { class: "tag" }, "Off"));
+    const row = h("div", { class: "stack-item", role: "checkbox", tabindex: "0" }, box, h("span", { class: "nm" }, o.name), ...tags);
+    const show = () => { const on = paired(ov, o); box.checked = on; row.classList.toggle("on", on); row.setAttribute("aria-checked", String(on)); };
+    const flip = () => {
+      snapshot();
+      if (paired(ov, o)) {
+        ov.show_with = (ov.show_with || []).filter((x) => x !== o.id);
+        o.show_with = (o.show_with || []).filter((x) => x !== ov.id);
+      } else ov.show_with = [...(ov.show_with || []), o.id];
+      show(); sync(); markDirty(); drawOverlays(); drawCanvas();
+    };
+    row.onclick = flip;
+    row.onkeydown = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } };
+    show();
+    return row;
+  };
+  const same = others.filter((o) => sameSlot(o, ov)), rest = others.filter((o) => !sameSlot(o, ov));
+  const pop = h("div", { class: "stack-pop sw-pop" },
+    h("div", { class: "stack-list" },
+      same.length ? [h("div", { class: "menu-sep first" }, `Same slot (${ov.slot || "Main"})`),
+        h("p", { class: "sw-hint" }, "Normally only one of these shows. Tick to let it show with this one."), same.map(item)] : null,
+      rest.length ? [h("div", { class: "menu-sep" }, "Other slots"),
+        h("p", { class: "sw-hint" }, "These stack anyway when they match. Tick to line them up together."), rest.map(item)] : null,
+      others.length ? null : h("p", { class: "stack-empty" }, "There are no other overlays yet.")),
+    h("p", { class: "stack-foot" }, "Ticked overlays are drawn on the poster with this one. Overlays higher in the list draw on top."));
+  btn.onclick = (e) => { e.stopPropagation(); openShowWith(!S.swOpen); };
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  sync();
+  return h("div", { class: "row sw-row" }, h("label", {}, "Shows with"),
+    h("div", { class: "stackpick sw-wrap" + (S.swOpen ? " open" : ""), id: "swWrap" }, btn, pop));
+}
 function drawRules() {
   const box = $("#rulesPanel");
   box.innerHTML = "";
@@ -960,7 +1012,8 @@ function drawRules() {
   box.append(sec("Overlay",
     h("div", { class: "row" }, h("label", {}, "Name"), name),
     h("div", { class: "row" }, h("label", {}, "Slot"), slot, h("datalist", { id: "slotList" }, slots.map((s) => h("option", { value: s })))),
-    h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows. Different slots stack."),
+    h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows, unless ticked under Shows with. Different slots stack."),
+    showWithRow(ov),
     h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]]))));
 
   const list = h("div", { class: "conds" });
@@ -2173,12 +2226,12 @@ async function init() {
   $("#saveBtn").onclick = save;
   $("#source").onchange = (e) => { S.pickedSource = true; setSource(e.target.value); };
   initPicker();
+  document.addEventListener("click", () => openShowWith(false));
   $("#autoSwitchChk").checked = S.autoSwitch;
   $("#autoSwitchChk").onchange = (e) => {
     S.autoSwitch = e.target.checked;
     try { localStorage.setItem("placarrd.autoSwitch", S.autoSwitch ? "1" : "0"); } catch {}
   };
-  $("#stackChk").onchange = (e) => { S.stacked = e.target.checked; drawCanvas(); };
   $("#poster").addEventListener("pointerdown", onPointerDown);
   $("#svg").addEventListener("pointermove", (e) => { const p = toCanvas(e); $("#cursorPos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`; });
   $$("#modeSeg button").forEach((b) => (b.onclick = () => {
@@ -2218,6 +2271,7 @@ async function init() {
   document.addEventListener("keydown", (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
     if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); return; }
+    if (e.key === "Escape" && S.swOpen) { openShowWith(false); return; }
     if (typing || !$("#view-designer").classList.contains("on")) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(); return; }
     const l = selLayer();
