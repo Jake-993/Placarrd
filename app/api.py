@@ -30,7 +30,7 @@ from fastapi.responses import Response
 from fastapi.security import APIKeyHeader, APIKeyQuery, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, engine, labels, placeholders, store, webhooks
+from . import __version__, engine, labels, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import SAMPLES, SOURCES
@@ -223,6 +223,38 @@ def status():
 class Connection(BaseModel):
     ok: bool
     detail: str = ""
+
+
+class VersionInfo(BaseModel):
+    version: str = Field(description="Placarrd version", examples=["1.0.0"])
+    commit: str = Field("", description="Commit the image was built from (empty when run from source)")
+    short_commit: str = ""
+    built: str = Field("", description="When the image was built (ISO 8601)")
+    channel: str = Field(description="release (a v* tag image), main (:latest) or dev (from source)", examples=["main"])
+    repo: str = Field(description="GitHub repository updates are checked against", examples=["jake-993/placarrd"])
+
+
+class UpdateCheck(BaseModel):
+    current: VersionInfo
+    update_available: bool
+    summary: str = Field(description="One line for people", examples=["3 new changes since this build."])
+    checked_at: Optional[int] = Field(None, description="Unix time of the check")
+    latest_release: Optional[dict[str, Any]] = Field(None, description="version, tag, name, url, published, notes")
+    main: Optional[dict[str, Any]] = Field(None, description="For :latest images: behind_by, url, changes (newest first)")
+    error: str = ""
+
+
+@system.get("/version", response_model=VersionInfo, summary="The running version")
+def get_version():
+    """The version, the commit the image was built from and its channel."""
+    return version.info()
+
+
+@system.get("/updates", response_model=UpdateCheck, summary="Check for a newer version")
+def get_updates(force: bool = Query(False, description="Ask GitHub now instead of using the last check (cached 6 hours)")):
+    """Asks GitHub whether there's a newer Placarrd: a newer release, or for a `:latest` image the
+    pull requests merged since its build. Nothing is installed."""
+    return updates.check(force)
 
 
 @system.get("/connections", response_model=dict[str, Connection], summary="Test every connection now")
