@@ -109,8 +109,9 @@ def test_choose_show_with():
     names = lambda ovs: [o["name"] for o in choose(ovs, {"a": 1}, "movie")]
     assert names([mk("a", "Top"), mk("b", "Top"), mk("c", "Top")]) == ["a"]
     assert names([mk("a", "Top", ["b"]), mk("b", "Top"), mk("c", "Top")]) == ["a", "b"]  # either side can list the pair
-    assert names([mk("a", "Top"), mk("b", "Top", ["a"]), mk("c", "Top", ["a"])]) == ["a", "b"]  # c isn't paired with b
-    assert names([mk("a", "Top", ["b", "c"]), mk("b", "Top", ["c"]), mk("c", "Top")]) == ["a", "b", "c"]
+    assert names([mk("a", "Top"), mk("b", "Top", ["a"]), mk("c", "Top", ["a"])]) == ["a", "b", "c"]  # linked to the winner is enough
+    assert names([mk("a", "Top", ["b", "c"]), mk("b", "Top"), mk("c", "Top")]) == ["a", "b", "c"]
+    assert names([mk("b", "Top", ["c"]), mk("a", "Top", ["c"]), mk("c", "Top")]) == ["b", "c"]  # a isn't linked to b, the winner
 
 
 def test_default_overlays_are_valid():

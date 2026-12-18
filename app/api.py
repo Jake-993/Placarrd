@@ -308,7 +308,7 @@ class Overlay(BaseModel):
     id: str
     name: str
     enabled: bool = True
-    slot: str = Field("Main", description="Only the first matching overlay in each slot is used, apart from ones set to show with it (show_with)")
+    slot: str = Field("Main", description="Only the first matching overlay in each slot is used, plus any matching ones linked to it (show_with)")
     show_with: list[str] = Field([], description="Ids of overlays that may still show with this one when they share its slot. Works both ways: listing it on either overlay is enough.")
     applies: Literal["movie", "series", "both"] = "both"
     match: Literal["all", "any"] = Field("all", description="Whether every rule or any rule must match")

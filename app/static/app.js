@@ -163,7 +163,7 @@ function choose(f, kind) {
     if (!ov.enabled) continue;
     const slot = (ov.slot || "Main").trim().toLowerCase();
     const there = taken.get(slot) || [];
-    if (there.length && !there.every((o) => paired(ov, o))) continue;
+    if (there.length && !paired(ov, there[0])) continue; // joins only if linked to the slot's winner
     if (matches(ov, f, kind)) { taken.set(slot, [...there, ov]); out.push(ov); }
   }
   return out;

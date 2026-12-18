@@ -185,7 +185,7 @@ def paired(a: dict, b: dict) -> bool:
 
 def choose(overlays: list[dict], fields: dict, kind: str) -> list[dict]:
     """One overlay per slot: the first matching one in list order, plus any later
-    matches in that slot that are set to show with every one already picked there."""
+    matches in that slot that are set to show with that first one."""
     taken: dict[str, list[dict]] = {}
     out = []
     for ov in overlays:
@@ -193,7 +193,7 @@ def choose(overlays: list[dict], fields: dict, kind: str) -> list[dict]:
             continue
         slot = (ov.get("slot") or "Main").strip().lower()
         there = taken.get(slot, [])
-        if there and not all(paired(ov, o) for o in there):
+        if there and not paired(ov, there[0]):
             continue
         if matches(ov, fields, kind):
             taken.setdefault(slot, []).append(ov)
