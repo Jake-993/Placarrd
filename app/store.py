@@ -66,6 +66,7 @@ def default_config() -> dict:
         "setup_done": False,
         "overlays_chosen": False,
         "coming_soon_added": False,  # set once the wizard's overlay step is done (or skipped)
+        "missing_overlay_added": False,  # the Not in library overlay was added once (list collections)
         "palette": ["#E3A33C", "#C9432C", "#3E9C94", "#7A5CC2", "#F2EDE4", "#111111", "#2A2826"],
     }
 
@@ -111,6 +112,7 @@ def save_config(new: dict) -> dict:
         if cur.get("schedule", {}).get("armed") and isinstance(new.get("schedule"), dict):
             new["schedule"]["armed"] = True  # a stale copy from the editor can't switch this back off
         _add_coming_soon(new)
+        _add_missing_overlay(new)
         _write("config.json", new)
         return load_config()
 
@@ -123,10 +125,29 @@ def _add_coming_soon(cfg: dict) -> None:
     if not on or cfg.get("coming_soon_added") or not isinstance(ovs, list):
         return
     cfg["coming_soon_added"] = True
-    if not any(str(c.get("field", "")).startswith("placeholder.") for o in ovs if isinstance(o, dict)
+    if not any(str(c.get("field", "")) == "placeholder.release_in" for o in ovs if isinstance(o, dict)
                for c in o.get("conditions") or [] if isinstance(c, dict)):
         from .designs import coming_soon_overlays
-        cfg["overlays"] = coming_soon_overlays() + ovs
+        uses = lambda o: isinstance(o, dict) and any(isinstance(c, dict) and c.get("field") == "placeholder.reason"
+                                                    and c.get("op") != "missing" for c in o.get("conditions") or [])
+        at = max((i + 1 for i, o in enumerate(ovs) if uses(o)), default=0)  # after Not in library, which must win
+        cfg["overlays"] = ovs[:at] + coming_soon_overlays() + ovs[at:]
+
+
+def _add_missing_overlay(cfg: dict) -> None:
+    """The first time a list collection makes placeholders for missing titles, their overlay is added
+    (once only, so deleting it sticks). It goes first so it wins over Coming soon's bottom band."""
+    ovs = cfg.get("overlays")
+    if cfg.get("missing_overlay_added") or not isinstance(ovs, list):
+        return
+    if not any(isinstance(c, dict) and isinstance(c.get("missing"), dict) and c["missing"].get("placeholders") is True
+               for c in cfg.get("collections") or []):
+        return
+    cfg["missing_overlay_added"] = True
+    if not any(c.get("field") == "placeholder.reason" and c.get("op") != "missing" for o in ovs if isinstance(o, dict)
+               for c in o.get("conditions") or [] if isinstance(c, dict)):
+        from .designs import missing_overlay
+        cfg["overlays"] = [missing_overlay()] + ovs
 
 
 def public_config() -> dict:

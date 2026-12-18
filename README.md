@@ -156,6 +156,12 @@ There are two kinds:
 
   Lists are read again on the schedule you choose (hourly, daily or weekly). If a read fails, the last good copy is used. The preview shows which titles are on Silo and which aren't.
 
+  **Missing titles.** For a list Placarrd reads, you can also:
+  - **Add a placeholder for each title that isn't on Silo.** It sits in the collection in the list's order, tagged with a label you choose (*Not in library*, *Request needed* or your own). The **Not in library** overlay shows that label on its poster (the value *Why it's a placeholder* in any overlay). Placeholders use the folders from Settings → Coming soon (you can switch its own movies and shows off), and go when the real title arrives or leaves the list.
+  - **Add them to Radarr and Sonarr**, optionally searching straight away, with a quality profile and root folder of your choice and at most a set number per run. Titles Radarr or Sonarr already have are left alone, and each is only added once.
+
+  Lists don't always give TMDB or TVDB ids (Seerr gives only ids, Letterboxd only a name), so each missing title is looked up once in Radarr or Sonarr and remembered in `/data/lookups.json`.
+
   ![A Trakt list collection](screens/collection-lists.png)
 
 For each collection you choose its libraries (or let Placarrd use the libraries its titles are in), whether it shows on the Collections tab, and whether it hides while nothing matches.
