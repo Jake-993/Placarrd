@@ -87,6 +87,8 @@ def test_key_is_needed_except_for_health_and_docs(env):
     assert c.get("/api/v1/status").status_code == 401
     assert c.get("/api/v1/status", headers={"X-Api-Key": "wrong"}).status_code == 401
     assert c.get("/api/v1/overlays", headers={"X-Api-Key": key}).status_code == 200
+    assert c.get("/api/v1/collections").status_code == 401
+    assert c.get("/api/v1/collections", headers={"X-Api-Key": key}).status_code == 200
     assert c.get("/api/v1/overlays", headers={"Authorization": f"Bearer {key}"}).status_code == 200
     assert c.get(f"/api/v1/overlays?apikey={key}").status_code == 200
     assert len(key) == 32
@@ -127,7 +129,7 @@ def test_openapi_documents_every_area(env):
     _, c = env
     spec = c.get("/api/v1/openapi.json").json()
     tags = {t for p in spec["paths"].values() for op in p.values() for t in op.get("tags", [])}
-    assert {"System", "Overlays", "Library", "Labels", "Runs", "Settings", "Placeholders", "Webhooks", "Images", "Backup"} <= tags
+    assert {"System", "Overlays", "Library", "Labels", "Runs", "Settings", "Placeholders", "Webhooks", "Images", "Backup", "Collections"} <= tags
     schemes = spec["components"]["securitySchemes"]
     assert {"APIKeyHeader", "APIKeyQuery", "HTTPBearer"} <= set(schemes)
     assert "security" not in spec["paths"]["/health"]["get"]

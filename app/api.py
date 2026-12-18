@@ -114,6 +114,8 @@ TAGS = [
     {"name": "Placeholders", "description": "Coming-soon placeholders on Silo."},
     {"name": "Webhooks", "description": "The Sonarr and Radarr webhook addresses and recent events."},
     {"name": "Images", "description": "Images that image layers can use."},
+    {"name": "Collections", "description": "Server collections on Silo, kept up to date from rules or from TMDB and MDBList lists. "
+                                           "Placarrd only changes collections it created."},
     {"name": "Backup", "description": "Export and import overlays, or the whole setup, as JSON."},
 ]
 
@@ -949,6 +951,6 @@ async def restore_backup(request: Request) -> dict:
 for r in (public, system, overlays, library, titles, label_routes, runs, settings, ph, hooks, images, backup):
     api.include_router(r)
 
-# New features plug in here with the key check and error docs added, e.g. collections:
-#   from . import collections_api
-#   api.include_router(collections_api.router, dependencies=[Depends(require_key)], responses=ERRORS)
+# Features with their own router plug in here, with the key check and error docs added.
+from . import collections_api  # noqa: E402
+api.include_router(collections_api.router, dependencies=[Depends(require_key)], responses=ERRORS)

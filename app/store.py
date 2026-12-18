@@ -61,6 +61,7 @@ def default_config() -> dict:
         "webhooks": {"enabled": True, "token": ""},  # Sonarr/Radarr → Connect → Webhook; token made on first start
         "api": {"key": ""},  # the public REST API's key (/api/v1); made on first start
         "overlays": default_overlays(),
+        "collections": [],
         "setup_done": False,
         "overlays_chosen": False,
         "coming_soon_added": False,  # set once the wizard's overlay step is done (or skipped)
