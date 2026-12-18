@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import collections, labels, placeholders, store
+from . import collections, labels, languages, placeholders, store
 from .clients import Silo
 from .render import fill_template, has_marker, render_to_jpeg
 from .sources import gather
@@ -68,7 +68,8 @@ def _silo_dates(it: dict, clock) -> dict:
 
 SILO_EXTRAS = {"genres": "silo.genres", "content_rating": "silo.content_rating", "rating_imdb": "silo.rating_imdb",
                "rating_tmdb": "silo.rating_tmdb", "rating_rt_critic": "silo.rating_rt_critic",
-               "rating_rt_audience": "silo.rating_rt_audience", "studios": "silo.studios", "networks": "silo.networks"}
+               "rating_rt_audience": "silo.rating_rt_audience", "studios": "silo.studios", "networks": "silo.networks",
+               "original_language": "silo.language", "show_status": "silo.status"}
 
 
 def _silo_extras(it: dict) -> dict:
@@ -114,6 +115,10 @@ def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
         alt = fields.get("radarr.release_ago", fields.get("radarr.cinema_ago", fields.get("sonarr.first_aired_ago")))
         if alt is not None:
             fields["silo.released_ago"] = alt
+    if "silo.language" not in fields:  # Silo didn't say: Radarr's or Sonarr's name for it, as a code
+        lang = languages.code(fields.get("radarr.language") or fields.get("sonarr.language"))
+        if lang:
+            fields["silo.language"] = lang
     if "silo.added_ago" not in fields:
         alt = fields.get("radarr.added_ago", fields.get("sonarr.added_ago"))
         if alt is not None:

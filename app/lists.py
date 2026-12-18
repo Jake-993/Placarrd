@@ -74,10 +74,12 @@ def _int(v):
         return None
 
 
-def entry(kind=None, tmdb=None, tvdb=None, imdb=None, title=None, year=None, **extra) -> dict:
+def entry(kind=None, tmdb=None, tvdb=None, imdb=None, title=None, year=None, language=None, **extra) -> dict:
+    """language: the original language as the list gives it (a code or a name), when it does."""
+    from .languages import code
     return {"kind": kind, "tmdb_id": _int(tmdb), "tvdb_id": _int(tvdb),
             "imdb_id": str(imdb) if imdb and str(imdb).startswith("tt") else None,
-            "title": str(title or "").strip(), "year": _int(year), **extra}
+            "title": str(title or "").strip(), "year": _int(year), "language": code(language), **extra}
 
 
 def interleave(*lists):
@@ -108,16 +110,16 @@ def read_trakt(lst: dict, conf: dict, want: int) -> list[dict]:
             if isinstance(x.get(k), dict):
                 m = x[k]
                 ids = m.get("ids") or {}
-                return entry(kind, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), m.get("title"), m.get("year"))
+                return entry(kind, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), m.get("title"), m.get("year"), m.get("language"))
         if "ids" in x:  # /movies/popular returns bare movies
             ids = x["ids"]
-            return entry(None, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), x.get("title"), x.get("year"))
+            return entry(None, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), x.get("title"), x.get("year"), x.get("language"))
         return None
 
     def pages(path, kind=None, cap=want):
         out, page = [], 1
         while len(out) < cap and page <= 20:
-            r = _get(s, f"{base}{path}", raw=True, page=page, limit=100, extended="")
+            r = _get(s, f"{base}{path}", raw=True, page=page, limit=100, extended="full")  # full: with the language
             data = r.json() or []
             for x in data:
                 e = item(x)
@@ -141,7 +143,7 @@ def read_trakt(lst: dict, conf: dict, want: int) -> list[dict]:
         media = lst.get("media_type")
         return [e for e in out if media in (None, "all") or e["kind"] == ("movie" if media == "movie" else "series")]
     if preset == "boxoffice":
-        return [item(x) for x in _get(s, f"{base}/movies/boxoffice") if item(x)]
+        return [item(x) for x in _get(s, f"{base}/movies/boxoffice", extended="full") if item(x)]
     path = {"trending": "trending", "popular": "popular", "anticipated": "anticipated", "watched": "watched/weekly"}.get(preset, "trending")
     media = lst.get("media_type") or "all"
     movies = pages(f"/movies/{path}", "movie") if media in ("all", "movie") else []
@@ -178,7 +180,7 @@ def read_simkl(lst: dict, conf: dict, want: int) -> list[dict]:
             for x in data if isinstance(data, list) else []:
                 if isinstance(x, dict):
                     out.append(entry(kind, title=x.get("title"), year=x.get("year") or str(x.get("release_date") or "")[:4],
-                                     **_simkl_ids(x)))
+                                     language=x.get("language") or x.get("original_language"), **_simkl_ids(x)))
             return out
         raise last or ListError("Simkl: no trending data")
 

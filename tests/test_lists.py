@@ -298,3 +298,58 @@ def test_rows_tab_is_quiet_when_silo_has_no_sections_api(monkeypatch):
     monkeypatch.setattr(collections_api, "_silo", lambda: NoSections())
     r = TestClient(main.app).get("/api/collections/rows?scope=home")
     assert r.status_code == 200 and r.json()["rows"] == [] and r.json()["unsupported"] is True
+
+
+# ---------------------------------------------------------------- language and order
+def lang_row(cid, title, lang, kind="movie", tmdb=None, **fields):
+    r = row(cid, title, kind, tmdb_id=tmdb)
+    if lang:
+        r["fields"]["silo.language"] = lang
+    r["fields"].update(fields)
+    return r
+
+
+def test_language_from_the_list_first_then_silo():
+    rows = [lang_row("a", "Amelie", "fr", tmdb=1), lang_row("b", "Brick", "en", tmdb=2), lang_row("c", "Cure", None, tmdb=3),
+            lang_row("d", "Dune", "en", tmdb=4)]
+    entries = [lists.entry("movie", tmdb=1, language="fr"), lists.entry("movie", tmdb=2), lists.entry("movie", tmdb=3),
+               lists.entry("movie", tmdb=4, language="English"), lists.entry("movie", tmdb=9, language="ja"),
+               lists.entry("movie", tmdb=8, language="en")]
+    col = collections.normalise(trakt(languages=["en", "English", "nonsense"]))
+    assert col["languages"] == ["en"]
+    members, missing = collections.pick_list(col, rows, entries)
+    # Amelie: the list says French. Brick: Silo says English. Cure: nobody knows, so it's kept.
+    assert [r["content_id"] for r in members] == ["b", "c", "d"]
+    assert [e["tmdb_id"] for e in missing] == [8]  # the Japanese one isn't even missing
+    # Silo disagrees with the list: the list wins
+    members, _ = collections.pick_list(col, [lang_row("a", "Amelie", "en", tmdb=1)], [entries[0]])
+    assert members == []
+
+
+def test_rules_collections_filter_by_silo_language():
+    rows = [lang_row("a", "A", "fr", **{"silo.rating_imdb": 8}), lang_row("b", "B", "en", **{"silo.rating_imdb": 7})]
+    col = {"id": "x", "name": "X", "conditions": [{"field": "silo.rating_imdb", "op": "gte", "value": "1"}], "languages": ["fr"]}
+    assert [r["content_id"] for r in collections.pick(col, rows)] == ["a"]
+
+
+def test_list_order_options():
+    from datetime import date
+    rows = [lang_row(c, c.upper(), "en", tmdb=i, **{"silo.added_ago": a}) for i, (c, a) in enumerate([("a", 30), ("b", 2), ("c", 9)], 1)]
+    entries = [lists.entry("movie", tmdb=i) for i in (1, 2, 3)]
+    keep = collections.pick_list(collections.normalise(trakt()), rows, entries)[0]
+    assert [r["content_id"] for r in keep] == ["a", "b", "c"]  # the list's order
+    newest = collections.pick_list(collections.normalise(trakt(sort={"field": "silo.added_ago"})), rows, entries)[0]
+    assert [r["content_id"] for r in newest] == ["b", "c", "a"]
+    col = collections.normalise(trakt(sort={"field": "random"}))
+    day1 = [r["content_id"] for r in collections.pick_list(col, rows * 1, entries, date(2026, 12, 18))[0]]
+    again = [r["content_id"] for r in collections.pick_list(col, rows, entries, date(2026, 12, 18))[0]]
+    assert day1 == again and sorted(day1) == ["a", "b", "c"]  # stable within a day
+    # the browser's preview shuffles with the same hash
+    assert collections.fnv("tr:2026-12-18:c00012") == 1731535235
+
+
+def test_trakt_gives_the_language(monkeypatch):
+    use(monkeypatch, {"/movies/trending": Resp([{"movie": {"title": "A", "language": "ko", "ids": {"tmdb": 1}}}]),
+                      "/shows/trending": Resp([])})
+    got = lists.read_trakt({"preset": "trending", "media_type": "all"}, {"client_id": "k"}, 10)
+    assert got[0]["language"] == "ko"
