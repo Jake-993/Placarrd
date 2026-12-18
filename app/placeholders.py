@@ -95,8 +95,9 @@ def wanted_movies(c: dict, radarr: dict, clock: Clock) -> dict:
     for m in _get(s, f"{base}/api/v3/movie"):
         if not m.get("monitored") or m.get("hasFile") or not m.get("tmdbId"):
             continue
-        dates = [("cinema", _ts(m.get("inCinemas"))), ("digital", _ts(m.get("digitalRelease"))),
-                 ("physical", _ts(m.get("physicalRelease")))]
+        dates = [("digital", _ts(m.get("digitalRelease")))]  # placeholders are for when it can be watched at home
+        if c.get("include_cinema"):
+            dates.append(("cinema", _ts(m.get("inCinemas"))))
         ok, when, kind = _pick_date(dates, clock, days, rel)
         if not ok:
             continue
