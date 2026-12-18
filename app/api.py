@@ -987,3 +987,4 @@ for r in (public, system, overlays, library, titles, label_routes, runs, setting
 # Features with their own router plug in here, with the key check and error docs added.
 from . import collections_api  # noqa: E402
 api.include_router(collections_api.router, dependencies=[Depends(require_key)], responses=ERRORS)
+api.include_router(collections_api.block_router, dependencies=[Depends(require_key)], responses=ERRORS)

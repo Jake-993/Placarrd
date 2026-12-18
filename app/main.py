@@ -573,6 +573,7 @@ def webhook_new_token():
 
 # ---------------------------------------------------------------- collections
 app.include_router(collections_api.router, prefix="/api")
+app.include_router(collections_api.block_router, prefix="/api")
 
 
 @app.get("/api/silo/libraries")

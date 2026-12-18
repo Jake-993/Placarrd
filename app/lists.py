@@ -74,12 +74,16 @@ def _int(v):
         return None
 
 
-def entry(kind=None, tmdb=None, tvdb=None, imdb=None, title=None, year=None, language=None, **extra) -> dict:
-    """language: the original language as the list gives it (a code or a name), when it does."""
+def entry(kind=None, tmdb=None, tvdb=None, imdb=None, title=None, year=None, language=None, genres=None, **extra) -> dict:
+    """language: the original language as the list gives it (a code or a name), when it does.
+    genres: the list's genres for the title, when it gives them."""
     from .languages import code
-    return {"kind": kind, "tmdb_id": _int(tmdb), "tvdb_id": _int(tvdb),
-            "imdb_id": str(imdb) if imdb and str(imdb).startswith("tt") else None,
-            "title": str(title or "").strip(), "year": _int(year), "language": code(language), **extra}
+    out = {"kind": kind, "tmdb_id": _int(tmdb), "tvdb_id": _int(tvdb),
+           "imdb_id": str(imdb) if imdb and str(imdb).startswith("tt") else None,
+           "title": str(title or "").strip(), "year": _int(year), "language": code(language), **extra}
+    if isinstance(genres, list) and genres:
+        out["genres"] = [str(g) for g in genres if g]
+    return out
 
 
 def interleave(*lists):
@@ -110,10 +114,10 @@ def read_trakt(lst: dict, conf: dict, want: int) -> list[dict]:
             if isinstance(x.get(k), dict):
                 m = x[k]
                 ids = m.get("ids") or {}
-                return entry(kind, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), m.get("title"), m.get("year"), m.get("language"))
+                return entry(kind, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), m.get("title"), m.get("year"), m.get("language"), m.get("genres"))
         if "ids" in x:  # /movies/popular returns bare movies
             ids = x["ids"]
-            return entry(None, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), x.get("title"), x.get("year"), x.get("language"))
+            return entry(None, ids.get("tmdb"), ids.get("tvdb"), ids.get("imdb"), x.get("title"), x.get("year"), x.get("language"), x.get("genres"))
         return None
 
     def pages(path, kind=None, cap=want):
@@ -180,7 +184,7 @@ def read_simkl(lst: dict, conf: dict, want: int) -> list[dict]:
             for x in data if isinstance(data, list) else []:
                 if isinstance(x, dict):
                     out.append(entry(kind, title=x.get("title"), year=x.get("year") or str(x.get("release_date") or "")[:4],
-                                     language=x.get("language") or x.get("original_language"), **_simkl_ids(x)))
+                                     language=x.get("language") or x.get("original_language"), genres=x.get("genres"), **_simkl_ids(x)))
             return out
         raise last or ListError("Simkl: no trending data")
 

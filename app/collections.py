@@ -23,7 +23,7 @@ import re
 import time
 from datetime import date, datetime, timezone
 
-from . import languages, lists, missing as missing_titles, posters, store
+from . import blocklist, languages, lists, missing as missing_titles, posters, store
 from .clients import ApiError
 from .templating import check
 
@@ -149,6 +149,8 @@ def normalise(col: dict) -> dict:
     c["missing"] = missing_titles.defaults(c.get("missing"))
     c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
     c["adopt"] = str(c.get("adopt") or "")
+    g = c.get("genres") if isinstance(c.get("genres"), dict) else {}
+    c["genres"] = {k: sorted({str(x).strip() for x in g.get(k) or [] if str(x).strip()}, key=str.lower) for k in ("include", "exclude")}
     c["poster"] = c.get("poster") if c.get("poster") in posters.MODES else "auto"
     c["languages_mode"] = "not" if c.get("languages_mode") == "not" else "only"
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
@@ -253,6 +255,23 @@ def starters() -> list[dict]:
 
 
 # ---------------------------------------------------------------- picking titles
+def _genre_set(values) -> set[str]:
+    return {_slugify(v) for v in (values if isinstance(values, list) else [values] if values else []) if v}
+
+
+def genre_ok(col: dict, genres) -> bool | None:
+    """Whether a title's genres pass the collection's genre filter. None when the genres aren't known
+    (the title passes, as with language)."""
+    g = col.get("genres") or {}
+    inc, exc = _genre_set(g.get("include")), _genre_set(g.get("exclude"))
+    if not inc and not exc:
+        return True
+    have = _genre_set(genres)
+    if not have:
+        return None
+    return (not inc or bool(inc & have)) and not (exc & have)
+
+
 def lang_ok(col: dict, lang) -> bool:
     """Whether a title's original language passes the collection's filter. Unknown passes."""
     return languages.allowed(col, lang)
@@ -300,6 +319,7 @@ def pick(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
     if col["kind"] != "rules" or not conds:
         return []
     libs = set(col["libraries"])
+    block = blocklist.Blocker(col.get("id") or "")
     out = []
     for r in rows:
         if col["applies"] != "both" and r.get("kind") != col["applies"]:
@@ -307,6 +327,8 @@ def pick(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
         if libs and r.get("library_ids") and not libs.intersection(r["library_ids"]):
             continue
         if not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
+            continue
+        if genre_ok(col, (r.get("fields") or {}).get("silo.genres")) is False or block.blocked(r):
             continue
         res = [check(x, r.get("fields") or {}) for x in conds]
         if all(res) if col["match"] == "all" else any(res):
@@ -330,6 +352,7 @@ def pick_slots(col: dict, rows: list[dict], entries: list[dict]) -> list[tuple[d
             and not (libs and r.get("library_ids") and not libs.intersection(r["library_ids"]))]
     match = lists.Matcher(pool)
     cap = col["limit"] if whole_list(col) and col["limit"] else 0
+    block = blocklist.Blocker(col.get("id") or "")
     slots, seen = [], set()
     for e in entries:
         if cap and len(slots) >= cap:
@@ -338,10 +361,17 @@ def pick_slots(col: dict, rows: list[dict], entries: list[dict]) -> list[tuple[d
             continue
         if not lang_ok(col, e.get("language")):  # the list says which language it's in
             continue
+        list_genres = genre_ok(col, e.get("genres"))
+        if list_genres is False or block.blocked(e):
+            continue
         r = match.find(e)
         if r is not None:
             if not e.get("language") and not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
                 continue  # the list didn't say: Silo's (or Radarr's / Sonarr's) language
+            if list_genres is None and genre_ok(col, (r.get("fields") or {}).get("silo.genres")) is False:
+                continue
+            if block.blocked(r):
+                continue
             if r["content_id"] in seen:
                 continue
             seen.add(r["content_id"])

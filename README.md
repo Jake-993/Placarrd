@@ -158,6 +158,10 @@ There are two kinds:
 
   **Language and order.** Pick original languages from the full list (search by name; each shows how many titles you have in it) and choose **Only these** or **Not these**. New collections start on English only; remove every language to allow any. For lists, the language comes from the list itself where it says (Trakt, Simkl), otherwise from Silo, then Radarr or Sonarr; titles with no language data are kept. A list collection can keep the list's order or be sorted by date added, newest or oldest release, title, IMDb rating, status or **random** (shuffled once a day, so it doesn't change on every run). Rules collections can sort randomly too.
 
+  **Genres.** Include only some genres (a title needs at least one of them) and leave others out. Lists use their own genres where they give them (Trakt, Simkl), otherwise Silo's. Titles with no genre data are kept.
+
+  **Blocklist.** Hover a title in any collection's preview and press **Block** to keep it out of that collection or out of every collection. The **Blocklist** tab lists everything blocked, where you can let titles back in or change their reach.
+
   **What it holds.** A list collection holds either what's on Silo or the whole list. With the whole list, titles you don't have yet are in it as placeholders (see Missing titles), and they count toward the number you keep. The preview shows exactly what will be in the collection, and puts anything cut by the limit under "Not making this collection".
 
   **Same name on Silo.** Placarrd marks its own collections and only changes those. If Silo already has a collection with the same name, the editor asks once whether to use it or rename yours, and scheduled syncs never wait on that choice.
