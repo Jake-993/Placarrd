@@ -11,7 +11,7 @@ and release notes can be updated from one place. Each pull request adds its line
   a **Check for updates** button (newer releases, or for `:latest` images the pull requests merged
   since the build) and how to update. Optional automatic check with an **Update available** badge.
   `GET /api/version`, `GET /api/updates`. A `v*` tag now publishes a GitHub release with notes
-  from this file. (#12)
+  from this file. (#14)
 - Collections: keep server collections on Silo up to date from rules (any value from any source,
   with a sort and a maximum) or from TMDB charts, TMDB lists and MDBList lists that Silo syncs
   itself. Starter collections, a live preview from your library, a Collections page
@@ -33,7 +33,7 @@ and release notes can be updated from one place. Each pull request adds its line
 
 ### Changed
 - Settings is laid out as a sidebar of pages in groups (General, Connections, Automation, System),
-  one page at a time, each with its own address (`/settings/<page>`) and a status dot per service. (#12)
+  one page at a time, each with its own address (`/settings/<page>`) and a status dot per service. (#14)
 - Placeholders use a 2-second clip, so a play counts as watched rather than in progress. (#3)
 - Placeholders for movies use digital release dates only; cinema dates are an opt-in setting. (#4, #6)
 - The web app is served with `Cache-Control: no-cache`, so browsers pick up fixes after an update. (#7)
