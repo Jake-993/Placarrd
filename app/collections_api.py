@@ -41,11 +41,12 @@ def list_collections():
     return [{**c, "status": st.get(c["id"], {})} for c in store.load_config().get("collections") or []]
 
 
-@router.post("", status_code=201, summary="Add a collection")
+@router.post("", status_code=201, summary="Add a collection (languages defaults to [\"en\"], languages_mode to \"only\")")
 async def add_collection(request: Request):
     body = await _body(request)
     cols = store.load_config().get("collections") or []
     body["id"] = str(body.get("id") or uuid.uuid4().hex[:8])
+    body.setdefault("languages", ["en"])  # new collections start on English only; [] means any language
     if any(c["id"] == body["id"] for c in cols):
         raise HTTPException(409, "A collection with that id already exists")
     return next(c for c in _save(cols + [body]) if c["id"] == body["id"])
