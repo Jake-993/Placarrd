@@ -146,7 +146,7 @@ Placarrd can also keep **server collections** on Silo up to date. Open **Collect
 There are two kinds:
 
 - **Pick with rules.** The same conditions as overlays, using any value from any source, plus a sort and a maximum. For example *Most watched this month* (Tracearr or Tautulli rank), *Coming soon* (placeholders), *Leaving soon* (Maintainerr), *New seasons* and *Returning soon* (Sonarr), *Tagged in Radarr*, *Critically acclaimed* (Silo's ratings). The page previews the titles it would hold from your real library. Placarrd adds, removes and reorders titles on every run.
-- **Follow a list.** A TMDB chart (trending, popular, top rated, now playing, upcoming, airing today, on the air), a public TMDB list or an MDBList list. Placarrd creates it as a Silo synced list and Silo keeps it up to date on the schedule you choose. Private MDBList lists use the MDBList key you set in Silo (Admin → Integrations → Providers).
+- **Follow a list.** A TMDB chart (trending, popular, top rated, now playing, upcoming, airing today, on the air), a public TMDB list or an MDBList list. Placarrd creates it as a Silo synced list and Silo keeps it up to date as often as you choose (changing it updates Silo's sync without importing the list again). Private MDBList lists use the MDBList key you set in Silo (Admin → Integrations → Providers).
   Placarrd can also read lists itself and keep a Silo collection of the titles you already have, in the list's order:
   - **Trakt**: trending, most popular, most anticipated, most watched this week, box office, or any public list or watchlist link. Needs your Trakt client ID (trakt.tv → Settings → Your API Apps).
   - **Simkl**: trending today, this week or this month. Needs your Simkl client ID.
@@ -154,7 +154,7 @@ There are two kinds:
   - **IMDb**: the Top 250 movies or shows, most popular movies or shows, box office, or any public list or watchlist link. No key needed.
   - **Letterboxd**: any public list or watchlist link. No key needed.
 
-  Lists are read again on the schedule you choose (hourly, daily or weekly). If a read fails, the last good copy is used. The preview shows which titles are on Silo and which aren't.
+  Lists are read again as often as you choose: every 1, 3, 6, 12 or 24 hours, weekly, or any number of hours you type (`list.hours` in the API). If a read fails, the last good copy is used. The preview shows which titles are on Silo and which aren't.
 
   **Language and order.** Pick original languages from the full list (search by name; each shows how many titles you have in it) and choose **Only these** or **Not these**. New collections start on English only; remove every language to allow any. For lists, the language comes from the list itself where it says (Trakt, Simkl), otherwise from Silo, then Radarr or Sonarr; titles with no language data are kept. A list collection can keep the list's order or be sorted by date added, newest or oldest release, title, IMDb rating, status or **random** (shuffled once a day, so it doesn't change on every run). Rules collections can sort randomly too.
 
