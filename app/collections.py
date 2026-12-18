@@ -3,8 +3,11 @@
 Two kinds:
   rules  Placarrd picks the titles (any field from any source), sorts and trims
          them, and keeps a manual Silo collection in step on every run.
-  list   A TMDB chart, public TMDB list or MDBList list. Placarrd creates it as a
-         Silo synced list once, and Silo keeps it up to date by itself.
+  list   Either a list Silo imports and keeps up to date itself (a TMDB chart,
+         a public TMDB list or an MDBList list), or a list Placarrd reads with
+         the user's own key (Trakt, Simkl, Seerr, IMDb, Letterboxd, see lists.py).
+         Placarrd matches those to titles on Silo and keeps a manual Silo
+         collection in the list's order.
 
 Every collection Placarrd makes is tagged management_source="placarrd" with the
 collection's id as management_key. Placarrd never edits or deletes anything else.
@@ -17,12 +20,16 @@ import logging
 import time
 from datetime import date, datetime, timezone
 
-from . import store
+from . import lists, store
 from .templating import check
 
 log = logging.getLogger("placarrd")
 SOURCE = "placarrd"
 STATE_FILE = "collections.json"
+IMPORTED = ("tmdb", "tmdb-list", "mdblist")  # lists Silo imports and refreshes itself
+SCHEDULES = {"hourly": "@hourly", "daily": "@daily", "weekly": "@weekly"}
+REFRESH = {"hourly": 3600, "daily": 86400, "weekly": 7 * 86400}  # how often Placarrd re-reads a list
+LIST_CACHE = "lists.json"
 TMDB_PRESETS = {
     "trending": "Trending", "popular": "Popular", "top_rated": "Top rated", "now_playing": "Now playing",
     "upcoming": "Upcoming", "airing_today": "Airing today", "on_the_air": "On the air",
@@ -65,12 +72,27 @@ def normalise(col: dict) -> dict:
     c["window"] = {"mode": win.get("mode") if win.get("mode") in ("always", "dates", "weekdays") else "always",
                    "ranges": ranges, "days": days}
     lst = c.get("list") if isinstance(c.get("list"), dict) else {}
-    provider = lst.get("provider") if lst.get("provider") in ("tmdb", "tmdb-list", "mdblist") else "tmdb"
-    c["list"] = {"provider": provider, "preset": lst.get("preset") if lst.get("preset") in TMDB_PRESETS else "trending",
+    provider = lst.get("provider") if lst.get("provider") in IMPORTED or lst.get("provider") in lists.PROVIDERS else "tmdb"
+    presets = TMDB_PRESETS if provider == "tmdb" else lists.PROVIDERS.get(provider, {}).get("presets", {})
+    preset = lst.get("preset") if lst.get("preset") in presets else next(iter(presets), "")
+    c["list"] = {"provider": provider, "preset": preset,
                  "media_type": lst.get("media_type") if lst.get("media_type") in ("all", "movie", "tv") else "all",
                  "time_window": "week" if lst.get("time_window") == "week" else "day",
-                 "url": str(lst.get("url") or "").strip(), "schedule": str(lst.get("schedule") or "daily")}
+                 "url": str(lst.get("url") or "").strip(),
+                 "schedule": lst.get("schedule") if lst.get("schedule") in SCHEDULES else "daily",
+                 "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
+    if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
+        c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
     return c
+
+
+def read_by_placarrd(col: dict) -> bool:
+    """A list Placarrd reads itself (rather than one Silo imports)."""
+    return col["kind"] == "list" and col["list"]["provider"] in lists.PROVIDERS
+
+
+def per_user(col: dict) -> bool:
+    return read_by_placarrd(col) and col["list"]["provider"] == "seerr" and col["list"]["preset"] == "per_user"
 
 
 def _day(text) -> tuple[int, int] | None:
@@ -108,12 +130,16 @@ def starters() -> list[dict]:
         return {"name": name, "kind": "list", "needs": "silo", "about": about, "applies": "both",
                 "list": {"provider": "tmdb", "preset": preset, "media_type": media, "time_window": window}, "limit": 50}
 
+    def read(name, needs, preset, provider=None, applies="both", limit=50, about="", **kw):
+        return {"name": name, "kind": "list", "needs": needs, "about": about, "applies": applies, "limit": limit,
+                "list": {"provider": provider or needs, "preset": preset, "media_type": "all"}, **kw}
+
     c = lambda field, op, value="", value2=None: {"field": field, "op": op, "value": value, **({"value2": value2} if value2 is not None else {})}
     return [
         rules("Most watched this month", "tracearr", [c("tracearr.rank", "exists")], "tracearr.rank", limit=20,
               about="Ranked by plays across your servers (Tracearr)."),
-        rules("Most watched on Plex", "tautulli", [c("tautulli.rank", "exists")], "tautulli.rank", limit=20,
-              about="Ranked by Plex plays (Tautulli)."),
+        rules("Most watched (Tautulli)", "tautulli", [c("tautulli.rank", "exists")], "tautulli.rank", limit=20,
+              about="Ranked by plays in Tautulli."),
         rules("Coming soon", "placeholders", [c("placeholder.active", "true")], "placeholder.release_in",
               about="Your coming-soon placeholders, soonest first."),
         rules("Leaving soon", "maintainerr", [c("maintainerr.delete_in", "exists")], "maintainerr.delete_in",
@@ -140,6 +166,19 @@ def starters() -> list[dict]:
         {"name": "A TMDB or MDBList list", "kind": "list", "needs": "silo", "applies": "both", "limit": 100,
          "about": "Paste a public list link. Silo keeps it up to date itself.",
          "list": {"provider": "mdblist", "url": ""}},
+        read("Trending on Trakt", "trakt", "trending", about="Trakt's trending movies and shows that you have."),
+        read("Most anticipated (Trakt)", "trakt", "anticipated", about="The most anticipated titles on Trakt that you already have."),
+        read("Box office (Trakt)", "trakt", "boxoffice", applies="movie", limit=10, about="This weekend's top 10 at the box office."),
+        read("A Trakt list", "trakt", "list", about="Any public Trakt list or watchlist.", limit=0),
+        read("Trending on Simkl", "simkl", "week", about="Simkl's trending this week."),
+        read("Recently requested", "seerr", "everyone", limit=30, about="Everyone's Seerr requests that have arrived, newest first."),
+        read("{user}'s requests", "seerr", "per_user", limit=0, hide_empty=True,
+             about="A collection for each person, holding what they asked for in Seerr."),
+        read("IMDb Top 250", "silo", "top", provider="imdb", applies="movie", limit=0, about="The IMDb Top 250 movies you have, in rank order."),
+        read("Popular on IMDb", "silo", "moviemeter", provider="imdb", applies="movie", about="IMDb's most popular movies right now."),
+        read("An IMDb list", "silo", "list", provider="imdb", limit=0, about="Any public IMDb list or watchlist."),
+        read("A Letterboxd list", "silo", "list", provider="letterboxd", applies="movie", limit=0,
+             about="Any public Letterboxd list or watchlist."),
     ]
 
 
@@ -181,6 +220,81 @@ def pick(col: dict, rows: list[dict]) -> list[dict]:
     return out[:col["limit"]] if col["limit"] else out
 
 
+def pick_list(col: dict, rows: list[dict], entries: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Titles on Silo from a list, in the list's order, and the list's titles that aren't on Silo."""
+    libs = set(col["libraries"])
+    pool = [r for r in rows if (col["applies"] == "both" or r.get("kind") == col["applies"])
+            and not (libs and r.get("library_ids") and not libs.intersection(r["library_ids"]))]
+    match = lists.Matcher(pool)
+    members, missing, seen = [], [], set()
+    for e in entries:
+        if col["applies"] != "both" and e.get("kind") and e["kind"] != col["applies"]:
+            continue
+        r = match.find(e)
+        if r is None:
+            missing.append(e)
+        elif r["content_id"] not in seen:
+            seen.add(r["content_id"])
+            members.append(r)
+    return (members[:col["limit"]] if col["limit"] else members), missing
+
+
+def _list_sig(col: dict) -> str:
+    lst = col["list"]
+    blob = json.dumps({k: lst.get(k) for k in ("provider", "preset", "media_type", "url", "status")}, sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+def read_list(col: dict, sources: dict, force: bool = False) -> dict:
+    """The entries of a list Placarrd reads, re-read when the schedule says so.
+    Returns {entries, read (unix time), error}. A failed read falls back to the last good one."""
+    cache = store._read(LIST_CACHE, {})
+    cache = cache if isinstance(cache, dict) else {}
+    sig = _list_sig(col)
+    had = cache.get(col["id"]) if isinstance(cache.get(col["id"]), dict) else {}
+    had = had if had.get("sig") == sig else {}
+    if had and not force and time.time() - had.get("read", 0) < REFRESH.get(col["list"]["schedule"], 86400):
+        return {"entries": had.get("entries") or [], "read": had.get("read"), "error": None}
+    try:
+        entries = lists.read(col["list"], sources, max(col["limit"] or 0, 100))
+    except Exception as e:
+        if had:
+            return {"entries": had.get("entries") or [], "read": had.get("read"), "error": str(e)}
+        raise
+    now = time.time()
+    with store._lock:
+        cache = store._read(LIST_CACHE, {})
+        cache = cache if isinstance(cache, dict) else {}
+        cache[col["id"]] = {"sig": sig, "read": now, "entries": entries}
+        store._write(LIST_CACHE, cache)
+    return {"entries": entries, "read": now, "error": None}
+
+
+def forget_lists(keep: set[str]) -> None:
+    cache = store._read(LIST_CACHE, {})
+    if isinstance(cache, dict) and set(cache) - keep:
+        with store._lock:
+            store._write(LIST_CACHE, {k: v for k, v in cache.items() if k in keep})
+
+
+def by_person(entries: list[dict]) -> dict[str, dict]:
+    """Seerr entries grouped by who asked for them, in first-request order."""
+    out = {}
+    for e in entries:
+        u = e.get("user") or {"id": "unknown", "name": "Someone"}
+        out.setdefault(str(u["id"]), {"name": u.get("name") or "Someone", "entries": []})["entries"].append(e)
+    return out
+
+
+def person_title(col: dict, name: str) -> str:
+    return col["name"].replace("{user}", name) if "{user}" in col["name"] else f"{col['name']}: {name}"
+
+
+def _brief(e: dict) -> dict:
+    return {k: e.get(k) for k in ("kind", "title", "year", "tmdb_id", "tvdb_id", "imdb_id") if e.get(k)} | \
+        ({"user": e["user"]["name"]} if e.get("user") else {})
+
+
 # ---------------------------------------------------------------- state
 def load_state() -> dict:
     st = store._read(STATE_FILE, {})
@@ -197,8 +311,6 @@ def _signature(col: dict) -> str:
     blob = json.dumps({"l": col["list"], "lim": col["limit"], "libs": col["libraries"]}, sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
-
-SCHEDULES = {"hourly": "@hourly", "daily": "@daily", "weekly": "@weekly"}
 
 
 # ---------------------------------------------------------------- the sync
@@ -248,19 +360,33 @@ class Sync:
         for c in existing:
             by_key.setdefault(str(c.get("management_key") or ""), []).append(c)
         wanted = {c["id"] for c in cols if c["enabled"]}
-        # anything of ours that no longer has a collection here (deleted or switched off) goes
+        # anything of ours that no longer has a collection here (deleted or switched off) goes.
+        # A per-person collection is keyed "<id>:<person>".
         for key, found in by_key.items():
-            if key not in wanted:
+            if key.split(":", 1)[0] not in wanted:
                 for c in found:
                     self._remove(c, key)
         for col in cols:
             if not col["enabled"]:
                 continue
             found = by_key.get(col["id"]) or []
+            people = {k.split(":", 1)[1]: v for k, v in by_key.items() if k.startswith(col["id"] + ":")}
+            if per_user(col):  # one collection per person instead of one for everyone
+                for c in found:
+                    self._remove(c, col["id"])
+                found = []
+            else:
+                for pid, cs in people.items():
+                    for c in cs:
+                        self._remove(c, f"{col['id']}:{pid}")
             for extra in found[1:]:  # a duplicate from an interrupted run
                 self._remove(extra, col["id"], drop_rows=False)
             try:
-                if col["kind"] == "list":
+                if per_user(col):
+                    self._sync_people(col, people)
+                elif read_by_placarrd(col):
+                    self._sync_read(col, found[0] if found else None)
+                elif col["kind"] == "list":
                     self._sync_list(col, found[0] if found else None)
                 else:
                     self._sync_rules(col, found[0] if found else None)
@@ -270,9 +396,10 @@ class Sync:
                 self._note(col["id"], error=str(e))
         if not self.dry:
             for key in list(self.state):
-                if key not in wanted:
+                if key.split(":", 1)[0] not in wanted:
                     self.state.pop(key)
             save_state(self.state)
+            forget_lists({c["id"] for c in cols if read_by_placarrd(c)})
         return self.counts
 
     def _note(self, key: str, **kw) -> None:
@@ -298,6 +425,8 @@ class Sync:
             (self.state.get(key) or {}).pop("rows", None)
         try:
             self.silo.delete_collection(str(silo_col["id"]))
+            if ":" in key:  # one person's collection: nothing else keeps its state
+                self.state.pop(key, None)
             self.counts["removed"] += 1
             self.say(f"Collection {title}: removed from Silo")
         except Exception as e:
@@ -313,7 +442,7 @@ class Sync:
             self.say(f"Collection {title}: couldn't remove it ({e})")
 
     def _visibility(self, col: dict, count: int) -> str:
-        if not active(col, self.today) or (count == 0 and col["hide_empty"] and col["kind"] == "rules"):
+        if not active(col, self.today) or (count == 0 and col["hide_empty"] and (col["kind"] == "rules" or read_by_placarrd(col))):
             return "hidden"
         if not col["show_in_tab"] and not (col["rows"]["home"] or col["rows"]["library_pages"]):
             return "hidden"  # a row can't show a hidden collection, so rows keep it visible
@@ -368,31 +497,74 @@ class Sync:
             entry.pop("rows", None)
 
     def _sync_rules(self, col: dict, found: dict | None) -> None:
-        members = pick(col, self.rows)
+        self._sync_manual(col, found, pick(col, self.rows))
+
+    def _read(self, col: dict) -> list[dict]:
+        got = read_list(col, self.cfg.get("sources") or {})
+        if got["error"]:
+            self.say(f"Collection {col['name']}: couldn't read the list ({got['error']}), so the last copy is used")
+        return got["entries"]
+
+    def _sync_read(self, col: dict, found: dict | None) -> None:
+        """A list Placarrd reads: the titles already on Silo, kept in the list's order."""
+        members, missing = pick_list(col, self.rows, self._read(col))
+        if not self.dry:
+            (self.state.get(col["id"]) or {}).pop("people", None)
+        self._sync_manual(col, found, members, missing=missing)
+
+    def _sync_people(self, col: dict, existing: dict[str, list[dict]]) -> None:
+        """Seerr, one collection per person: everything they asked for that's on Silo."""
+        groups = by_person(self._read(col))
+        total = 0
+        missing_all = []
+        for pid, g in groups.items():
+            members, missing = pick_list(col, self.rows, g["entries"])
+            found = existing.get(pid) or []
+            for extra in found[1:]:
+                self._remove(extra, f"{col['id']}:{pid}", drop_rows=False)
+            self._sync_manual(col, found[0] if found else None, members, key=f"{col['id']}:{pid}",
+                              title=person_title(col, g["name"]), rows=False, missing=missing)
+            total += len(members)
+            missing_all += missing
+        for pid, cs in existing.items():
+            if pid not in groups:  # nothing of theirs on the list any more
+                for c in cs:
+                    self._remove(c, f"{col['id']}:{pid}")
+        self._note(col["id"], count=total, people=len(groups), silo_id=None,
+                   missing=len(missing_all), missing_titles=[_brief(e) for e in missing_all[:100]],
+                   synced=datetime.now(timezone.utc).isoformat())
+
+    def _sync_manual(self, col: dict, found: dict | None, members: list[dict], key: str | None = None,
+                     title: str | None = None, rows: bool = True, missing: list[dict] | None = None) -> None:
+        """Keep one manual Silo collection holding exactly these titles, in this order."""
+        key, title = key or col["id"], title or col["name"]
         ids = [str(r["content_id"]) for r in members]
         vis = self._visibility(col, len(ids))
+        extra = {} if missing is None else {"missing": len(missing), "missing_titles": [_brief(e) for e in missing[:100]]}
         if not found and not ids and col["hide_empty"]:
             self.counts["unchanged"] += 1
-            self._note(col["id"], count=0, silo_id=None)
-            self.say(f"Collection {col['name']}: nothing matches yet, so it isn't on Silo")
+            self._note(key, count=0, silo_id=None, **extra)
+            self.say(f"Collection {title}: nothing matches yet, so it isn't on Silo")
             return
         libs = self.library_ids_for(col, members, found)
         if self.dry:
-            self.say(f"Collection {col['name']}: would hold {len(ids)} titles" + (" (hidden)" if vis == "hidden" else ""))
-            self._sync_rows(col, "", libs, vis == "visible")
+            self.say(f"Collection {title}: would hold {len(ids)} titles" + (" (hidden)" if vis == "hidden" else "")
+                     + (f", {len(missing)} on the list aren't on Silo" if missing else ""))
+            if rows:
+                self._sync_rows(col, "", libs, vis == "visible")
             return
         changed = created = False
         if not found:
             found = self.silo.create_collection({
-                "title": col["name"], "description": col["description"], "collection_type": "manual",
+                "title": title, "description": col["description"], "collection_type": "manual",
                 "library_ids": libs, "visibility": vis,
-                "management_source": SOURCE, "management_key": col["id"]})
+                "management_source": SOURCE, "management_key": key})
             created = True
             current = []
         else:
             patch = {}
-            if found.get("title") != col["name"]:
-                patch["title"] = col["name"]
+            if found.get("title") != title:
+                patch["title"] = title
             if (found.get("description") or "") != col["description"]:
                 patch["description"] = col["description"]
             if found.get("visibility") != vis:
@@ -418,16 +590,17 @@ class Sync:
         if ids and have != ids:
             self.silo.order_members(sid, ids)
             changed = True
-        self._sync_rows(col, sid, libs, vis == "visible")
+        if rows:
+            self._sync_rows(col, sid, libs, vis == "visible")
         if created:
             self.counts["created"] += 1
-            self.say(f"Collection {col['name']}: created on Silo with {len(ids)} titles")
+            self.say(f"Collection {title}: created on Silo with {len(ids)} title{'' if len(ids) == 1 else 's'}")
         elif changed:
             self.counts["updated"] += 1
-            self.say(f"Collection {col['name']}: now {len(ids)} titles")
+            self.say(f"Collection {title}: now {len(ids)} title{'' if len(ids) == 1 else 's'}")
         else:
             self.counts["unchanged"] += 1
-        self._note(col["id"], count=len(ids), silo_id=sid, synced=datetime.now(timezone.utc).isoformat())
+        self._note(key, count=len(ids), silo_id=sid, synced=datetime.now(timezone.utc).isoformat(), **extra)
 
     def _sync_list(self, col: dict, found: dict | None) -> None:
         sig = _signature(col)
