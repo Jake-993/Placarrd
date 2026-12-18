@@ -291,10 +291,38 @@ def _text_layer(layer: dict, W: int, H: int, sx: float, sy: float, vars: dict):
     return img, x0, y0
 
 
+def hug_layers(layers: list, vars: dict) -> list:
+    """Shapes set to hug a label shrink to fit that label's text (their own width is the most they grow to).
+    The editor mirrors this in app.js (hugged)."""
+    texts = {l.get("id"): l for l in layers if isinstance(l, dict) and l.get("type") == "text"}
+    out = []
+    for layer in layers:
+        t = texts.get(layer.get("hug")) if isinstance(layer, dict) and layer.get("type") in ("rect", "ellipse") else None
+        if t is None:
+            out.append(layer)
+            continue
+        r, t = clean_layer(layer), clean_layer(t)
+        text = fill_template(t.get("text", ""), vars).translate(_CONTROL)
+        if t.get("uppercase", True):
+            text = text.upper()
+        if not text.strip():
+            out.append({**layer, "visible": False})
+            continue
+        size = fitted_size(t, text)
+        f = load_font(t["font"], t["font_weight"], int(round(size * 4)))
+        tw = text_width(text, f, t["letter_spacing"] * size / 1000.0 * 4) / 4
+        w = min(r["w"], tw + 2 * t["padding"])
+        align = t.get("align", "center")
+        x = t["x"] if align == "left" else t["x"] + t["w"] - w if align == "right" else t["x"] + (t["w"] - w) / 2
+        out.append({**layer, "x": x, "w": w})
+    return out
+
+
 def render_layers(base: Image.Image, layers: list[dict], vars: dict | None = None) -> Image.Image:
     out = base.convert("RGBA")
     W, H = out.size
     sx, sy = W / CANVAS_W, H / CANVAS_H
+    layers = hug_layers([l for l in layers if isinstance(l, dict)], vars or {})
     for layer in layers:
         if not isinstance(layer, dict) or not layer.get("visible", True):
             continue

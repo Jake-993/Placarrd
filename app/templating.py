@@ -2,6 +2,7 @@
 
 Templates: {field} or {field|formatter} or {field|formatter:arg:arg}
     {sonarr.premiere_in|when}      -> "in 5 days" / "tomorrow" / "today"
+    {radarr.added_ago|recent}      -> "today" / "yesterday" / "this week" / "this month"
     {sonarr.premiere_in|date}      -> "WED 23 DEC"
     {tracearr.viewers} {tracearr.viewers|plural:person:people}
     {tracearr.rank|ordinal}        -> "3rd"
@@ -52,6 +53,19 @@ def format_value(v, fmt: str, args: list[str], kind: str, today: date) -> str:
             return "tomorrow"
         if n == -1:
             return "yesterday"
+        return f"in {n} days" if n > 0 else f"{-n} days ago"
+    if fmt == "recent":  # today / yesterday / this week / this month, then a day count
+        if n is None:
+            return ""
+        n = int(n) if kind != "days_ago" else -int(n)
+        if n == 0:
+            return "today"
+        if abs(n) == 1:
+            return "tomorrow" if n > 0 else "yesterday"
+        if abs(n) <= 7:
+            return "this week"
+        if abs(n) <= 31:
+            return "this month"
         return f"in {n} days" if n > 0 else f"{-n} days ago"
     if fmt in ("date", "date_long", "month", "weekday", "day"):
         d = _offset_date(v, kind, today)

@@ -84,6 +84,11 @@ function fmtValue(v, name, args, kind) {
     const d = kind === "days_ago" ? -Math.trunc(n) : Math.trunc(n);
     return d === 0 ? "today" : d === 1 ? "tomorrow" : d === -1 ? "yesterday" : d > 0 ? `in ${d} days` : `${-d} days ago`;
   }
+  if (name === "recent") {
+    if (n === null) return "";
+    const d = kind === "days_ago" ? -Math.trunc(n) : Math.trunc(n), a = Math.abs(d);
+    return d === 0 ? "today" : a === 1 ? (d > 0 ? "tomorrow" : "yesterday") : a <= 7 ? "this week" : a <= 31 ? "this month" : d > 0 ? `in ${d} days` : `${a} days ago`;
+  }
   if (["date", "date_long", "month", "weekday", "day"].includes(name)) {
     if (n === null) return "";
     const dt = new Date();
@@ -276,6 +281,22 @@ function layerSVG(raw, v, live = true) {
   return { defs, g: `<g data-id="${l.id}" opacity="${op}"${tf}><rect class="hit" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="transparent"/>${body}</g>` };
 }
 
+/* shapes set to hug a label shrink to that label's text; mirrors hug_layers in render.py */
+function hugged(ls, v) {
+  const texts = Object.fromEntries(ls.filter((l) => l.type === "text").map((l) => [l.id, l]));
+  const box = {};
+  return ls.map((raw) => {
+    const t = (raw.type === "rect" || raw.type === "ellipse") && raw.hug && texts[raw.hug];
+    if (!t) return raw;
+    const tl = textLayout(safeLayer(t), v);
+    if (!tl.text.trim()) return { ...raw, visible: false };
+    const st = safeLayer(t), r = safeLayer(raw);
+    const w = Math.min(r.w, measure(tl.text, st, tl.size) + 2 * (st.padding || 0));
+    const x = st.align === "left" ? st.x : st.align === "right" ? st.x + st.w - w : st.x + (st.w - w) / 2;
+    box[t.id] = { x, w: w + 0.5 }; // the label's own box (and click area) shrinks with it; it draws the same
+    return { ...raw, x, w };
+  }).map((l) => (box[l.id] && l.type === "text" ? { ...l, ...box[l.id] } : l));
+}
 /* the overlays drawn together for this preview, bottom first */
 function stackFor(f) {
   const me = cur();
@@ -288,7 +309,7 @@ function stackFor(f) {
 function drawCanvas() {
   const v = previewFields();
   const me = cur();
-  const parts = stackFor(v).flatMap((o) => o.layers.map((l) => layerSVG(l, v, o.id === me.id))).filter(Boolean);
+  const parts = stackFor(v).flatMap((o) => hugged(o.layers, v).map((l) => layerSVG(l, v, o.id === me.id))).filter(Boolean);
   $("#svg").innerHTML = `<defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}`;
   drawUI();
   drawMatch();
@@ -432,16 +453,18 @@ function preset(kind) {
   switch (kind) {
     case "text": return [text({ x: 200, y: 700, w: 600, h: 100 })];
     case "rect": return [{ ...base, type: "rect", name: "Rectangle", x: 350, y: 650, w: 300, h: 200, fill: pal[0], radius: 0, stroke: "#000000", stroke_width: 0 }];
-    case "pill": return [{ ...base, type: "rect", name: "Pill", x: 300, y: 700, w: 400, h: 80, fill: pal[0], radius: 40, stroke: "#000000", stroke_width: 0 },
-      text({ name: "Pill label", x: 300, y: 700, w: 400, h: 80, font_size: 34, color: "#111111", padding: 36 })];
+    case "pill": {
+      const t = text({ name: "Pill label", x: 36, y: 420, w: 928, h: 124, font_size: 62, letter_spacing: 60, color: "#111111", padding: 52 });
+      return [{ ...base, type: "rect", name: "Pill", x: 36, y: 420, w: 928, h: 124, fill: pal[0], radius: 62, stroke: "#000000", stroke_width: 0, hug: t.id }, t];
+    }
     case "ellipse": return [{ ...base, type: "ellipse", name: "Circle", x: 400, y: 650, w: 200, h: 200, fill: pal[0], stroke: "#000000", stroke_width: 0 }];
     case "ribbon": {
-      const geo = { x: 340, y: 178, w: 900, h: 84, rotation: 45 };
+      const geo = { x: 300, y: 180, w: 920, h: 120, rotation: 45 };
       return [{ ...base, ...geo, type: "rect", name: "Ribbon", fill: pal[0], radius: 0, stroke: "#000000", stroke_width: 0 },
-        text({ ...geo, name: "Ribbon label", text: "Label", font_weight: 900, font_size: 38, letter_spacing: 140, color: "#111111", padding: 190 })];
+        text({ ...geo, name: "Ribbon label", text: "Label", font_weight: 900, font_size: 56, letter_spacing: 90, color: "#111111", padding: 235 })];
     }
-    case "band": return [{ ...base, type: "rect", name: "Band", x: 0, y: 1360, w: 1000, h: 140, fill: "#0E0D0C", radius: 0, stroke: "#000000", stroke_width: 0, opacity: 0.94 },
-      text({ name: "Band label", x: 40, y: 1360, w: 920, h: 140, font_size: 60, font_weight: 900, letter_spacing: 40 })];
+    case "band": return [{ ...base, type: "rect", name: "Band", x: 0, y: 1350, w: 1000, h: 150, fill: "#0E0D0C", radius: 0, stroke: "#000000", stroke_width: 0, opacity: 0.94 },
+      text({ name: "Band label", x: 36, y: 1350, w: 928, h: 150, font_size: 76, font_weight: 900, letter_spacing: 30 })];
     case "gradient": return [{ ...base, type: "gradient", name: "Fade", x: 0, y: 1000, w: 1000, h: 500, fill: "#000000", from_opacity: 0, to_opacity: 0.85, direction: "vertical" }];
     case "image": return [{ ...base, type: "image", name: "Image", x: 380, y: 680, w: 240, h: 140, asset: "", fit_mode: "contain" }];
   }
@@ -633,8 +656,14 @@ function drawInspector() {
       rangeF(l, "from_opacity", l.direction === "horizontal" ? "Left" : "Top", 0, 1, 0.01, (v) => Math.round(v * 100) + "%"),
       rangeF(l, "to_opacity", l.direction === "horizontal" ? "Right" : "Bottom", 0, 1, 0.01, (v) => Math.round(v * 100) + "%")));
   } else {
+    const texts = layers().filter((x) => x.type === "text");
+    const hug = h("select", {}, h("option", { value: "" }, "Fixed width"),
+      texts.map((t) => h("option", { value: t.id, selected: t.id === l.hug }, `Fit to “${t.name || t.text || "text"}”`)));
+    hug.onchange = () => { snapshot(); l.hug = hug.value || undefined; markDirty(); drawCanvas(); drawInspector(); };
     box.append(sec("Fill", ...colorF(l, "fill", "Colour"),
       rangeF(l, "opacity", "Opacity", 0, 1, 0.01, (v) => Math.round(v * 100) + "%")));
+    if (texts.length) box.append(sec("Width", h("div", { class: "row" }, h("label", {}, "Size"), hug),
+      l.hug ? h("p", { class: "helptext" }, "Shrinks to the text, anchored the way the text is aligned. W is the widest it gets before the text shrinks.") : null));
     box.append(sec(l.type === "rect" ? "Shape" : "Outline",
       l.type === "rect" ? h("div", { class: "grid2" }, numF(l, "radius", "R", 1, "Corner radius"),
         h("button", { class: "tool", onclick: () => { snapshot(); l.radius = Math.min(l.w, l.h) / 2; markDirty(); drawAll(); } }, "Make pill")) : null,
@@ -680,7 +709,23 @@ function drawOverlays() {
 }
 function selectOverlay(id) {
   S.ovId = id; S.sel = null;
+  const row = titleFor(cur());
+  if (row && row.content_id !== S.source) {
+    $("#source").value = row.content_id;
+    setSource(row.content_id);
+    S.ovId = id; // setSource may favour the title's own top overlay
+  }
   drawAll();
+}
+/* when the poster in view doesn't get this overlay, a library title that does (or at least matches its rules) */
+function titleFor(ov) {
+  const lib = S.library || [];
+  if (!lib.length || !ov.enabled) return null;
+  const fields = (r) => ({ ...r.fields, ...(S.override[r.content_id] || {}) });
+  const gets = (r) => choose(fields(r), r.kind).includes(ov);
+  const now = srcRow();
+  if (now && gets(now)) return null;
+  return lib.find(gets) || (now && matches(ov, fields(now), now.kind) ? null : lib.find((r) => matches(ov, fields(r), r.kind))) || null;
 }
 async function share(what) {
   if (what === "import") {
@@ -777,7 +822,9 @@ function drawMatch() {
   if (got.includes(ov)) { el.className = "match yes"; el.textContent = "✓ This title gets this overlay"; return; }
   const winner = got.find((o) => (o.slot || "").toLowerCase() === (ov.slot || "").toLowerCase());
   el.className = "match no";
-  el.textContent = matches(ov, f, row.kind) && winner ? `Matches, but “${winner.name}” is higher in the ${ov.slot} slot` : "This title doesn't match the rules";
+  const anyMatch = (S.library || []).some((r) => matches(ov, r.fields, r.kind));
+  el.textContent = matches(ov, f, row.kind) && winner ? `Matches, but “${winner.name}” is higher in the ${ov.slot} slot`
+    : anyMatch ? "This title doesn't match the rules" : "Nothing in your library matches this right now";
 }
 
 /* ------------------------------------------------------- insert a value */
@@ -1192,7 +1239,7 @@ function miniPoster(ov, cls = "") {
   const kind = ov.applies === "movie" ? "movie" : "series";
   const pick = previewRow(ov);
   const v = sampleVars(ov, pick && pick.row);
-  const parts = (ov.layers || []).map((l) => layerSVG(l, v, false)).filter(Boolean);
+  const parts = hugged(ov.layers || [], v).map((l) => layerSVG(l, v, false)).filter(Boolean);
   const src = pick ? `/api/poster/${encodeURIComponent(pick.row.content_id)}?w=${cls === "big" ? 600 : Math.min(600, Math.round(300 * (window.devicePixelRatio || 1)))}` : `/api/poster/sample:${kind}?w=600`;
   const box = h("div", { class: "wiz-poster " + cls, title: pick ? pick.row.title + (pick.real ? "" : " (with sample values)") : "Sample poster" }, h("img", { src, alt: "" }));
   box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 1000 1500" preserveAspectRatio="none"><defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}</svg>`);
@@ -1256,13 +1303,13 @@ const STYLES = [
 function styleLayers(style, text, color) {
   const ink = inkFor(color);
   if (style === "tag") {
-    const base = { rotation: 0, opacity: 1, visible: true };
-    return [{ ...base, id: uid(), type: "rect", name: "Tag", x: 40, y: 40, w: 230, h: 66, fill: color, radius: 8, stroke: "#000000", stroke_width: 0 },
-      { ...base, id: uid(), type: "text", name: "Tag label", text, font: "inter", font_weight: 900, font_size: 30, letter_spacing: 100, color: ink,
-        align: "center", uppercase: true, fit: true, padding: 18, x: 40, y: 40, w: 230, h: 66 }];
+    const base = { rotation: 0, opacity: 1, visible: true }, tid = uid();
+    return [{ ...base, id: uid(), type: "rect", name: "Tag", x: 36, y: 178, w: 520, h: 100, fill: color, radius: 10, stroke: "#000000", stroke_width: 0, hug: tid },
+      { ...base, id: tid, type: "text", name: "Tag label", text, font: "inter", font_weight: 900, font_size: 60, letter_spacing: 110, color: ink,
+        align: "left", uppercase: true, fit: true, padding: 30, x: 36, y: 178, w: 520, h: 100 }];
   }
   const ls = preset(style === "pill" ? "pill" : style);
-  if (style === "pill") ls.forEach((l) => { l.y = 70; });
+  if (style === "pill") ls.forEach((l) => { l.x = 36; l.y = 36; if (l.type === "text") l.align = "left"; });
   ls[0].fill = color;
   if (style === "band") ls[0].opacity = 1;
   const t = ls[ls.length - 1];
@@ -1283,7 +1330,7 @@ function suggestText(field) {
   const fixed = { "maintainerr.delete_in": "Leaving {maintainerr.delete_in|when}", "sonarr.episode_ago": "New episode",
     "sonarr.premiere_in": "Season {sonarr.premiere_season} {sonarr.premiere_in|when}", "sonarr.finale_in": "Finale {sonarr.finale_in|when}",
     "tracearr.rank": "#{tracearr.rank} on the server", "tautulli.rank": "#{tautulli.rank} on the server", "tmdb.trending_rank": "#{tmdb.trending_rank} trending",
-    "tracearr.viewers": "{tracearr.viewers} {tracearr.viewers|plural:person:people} watched", "silo.added_ago": "New", "radarr.added_ago": "Just added",
+    "tracearr.viewers": "{tracearr.viewers} {tracearr.viewers|plural:person:people} watched", "silo.added_ago": "New", "radarr.added_ago": "Added {radarr.added_ago|recent}",
     "radarr.digital_in": "Out {radarr.digital_in|when}", "silo.released_ago": "Just released" };
   if (fixed[field]) return fixed[field];
   if (t === "days_in") return `{${field}|when}`;
@@ -1292,7 +1339,7 @@ function suggestText(field) {
 }
 function wizInserts(field) {
   const t = S.meta.types[field];
-  const fm = t === "days_in" ? ["when", "date", "weekday", ""] : t === "days_ago" ? ["when", ""] : t === "number" ? ["", "ordinal"] : [""];
+  const fm = t === "days_in" ? ["when", "recent", "date", "weekday", ""] : t === "days_ago" ? ["recent", "when", ""] : t === "number" ? ["", "ordinal"] : [""];
   return fm.map((f) => `{${field}${f ? "|" + f : ""}}`);
 }
 
