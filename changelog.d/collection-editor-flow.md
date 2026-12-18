@@ -1,0 +1,2 @@
+### Changed
+- Collections: the editor is now a set of numbered questions in the order they depend on each other: Titles (where they come from and how often the list is read), Which titles (for, conditions, language, genres), Titles you don't have (leave them out or show placeholders, then optionally add them to Radarr and Sonarr), Order (sort and how many), On Silo (libraries, Collections tab and rows), When it shows, and Poster. Settings that depend on an answer sit indented under it.
