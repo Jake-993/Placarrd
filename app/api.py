@@ -351,7 +351,7 @@ overlays = router("Overlays", "/overlays")
 def _save_overlays(cfg: dict, ovs: list) -> list:
     cfg["overlays"] = ovs
     store.save_config(ui._validate(cfg))
-    ui._cache.clear()
+    ui._cache.pop("rows", None)  # same Silo data, overlays re-picked
     return store.load_config()["overlays"]
 
 
@@ -462,7 +462,8 @@ def preview_overlay(overlay_id: str, content_id: str = Query("sample:series", de
     _, ov = _find_overlay(store.load_config(), overlay_id)
     fields = dict(SAMPLES)
     if not content_id.startswith("sample:"):
-        row = next((r for r in ui._plan() if r["content_id"] == content_id), None)
+        ui._plan()
+        row = ui.cached_row(content_id)
         if row:
             fields = row["fields"]
     return Response(render_to_jpeg(ui._clean_poster(content_id), ov["layers"], fields, quality=88), media_type="image/jpeg")
@@ -553,7 +554,7 @@ def list_titles(
         rows = [r for r in rows if all(str((r.get("ids") or {}).get(k)) == v for k, v in want.items())]
     state = store.load_state()
     return Page(total=len(rows), offset=offset, limit=limit, items=[_title(r, state, fields) for r in rows[offset:offset + limit]],
-                errors=ui._cache.get("plan", (0, [], {}))[2])
+                errors=ui.plan_errors())
 
 
 def _row(content_id: str) -> dict:
@@ -596,7 +597,7 @@ def _queue(kind: str, ids: dict, title: str, why: str) -> RefreshResult:
 
 def _silo_item(content_id: str) -> tuple[str, dict, str]:
     """A title's kind, provider ids and name: from the cached list, else straight from Silo."""
-    row = next((r for r in ui._cache.get("plan", (0, []))[1] if r["content_id"] == content_id), None)
+    row = ui.cached_row(content_id)
     if row is None:
         cfg = store.load_config()
         if not cfg["silo"].get("url"):

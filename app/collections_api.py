@@ -79,7 +79,7 @@ class SyncReq(BaseModel):
 def _start_sync(dry: bool, bg: BackgroundTasks) -> dict:
     if engine.RUN["running"]:
         raise HTTPException(409, "already running")
-    _main()._cache.pop("plan", None)
+    _main()._mark_stale()
     bg.add_task(engine.run_collections, dry)
     return {"ok": True, "status": "/api/run"}
 

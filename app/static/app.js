@@ -949,6 +949,12 @@ function drawCopyMenu() {
 function drawAll() { setSide(S.side); drawOverlays(); drawRules(); drawLayers(); drawInspector(); drawPreviewData(); drawCanvas(); drawCopyMenu(); }
 
 /* -------------------------------------------------------------- sources */
+// the designer and the library page both ask for the library as the page opens: share one request
+const libInFlight = {};
+function getLibrary(refresh = false) {
+  const k = refresh ? "fresh" : "any";
+  return (libInFlight[k] ||= api("/api/library" + (refresh ? "?refresh=1" : "")).finally(() => delete libInFlight[k]));
+}
 async function loadSources() {
   const sel = $("#source");
   sel.innerHTML = "";
@@ -956,7 +962,7 @@ async function loadSources() {
     h("option", { value: "sample:series" }, "Descent (show)"),
     h("option", { value: "sample:movie" }, "Saltwater (movie)")));
   try {
-    const res = await api("/api/library");
+    const res = await getLibrary();
     S.library = res.rows; S.libErrors = res.errors || {};
     const sorted = [...S.library].sort((a, b) => (b.overlays.length - a.overlays.length) || (a.title || "").localeCompare(b.title || ""));
     sel.append(h("optgroup", { label: "Your library" }, sorted.slice(0, 600).map((r) =>
@@ -968,6 +974,7 @@ async function loadSources() {
     const ov = cur();
     const best = S.library.find((r) => r.overlays.includes(ov.id)) || S.library.find((r) => r.overlays.length) || S.library[0];
     S.source = best.content_id;
+    $("#posterImg").src = `/api/poster/${encodeURIComponent(S.source)}`;
   }
   sel.value = S.source;
   PK.items = pickerItems();
@@ -1041,7 +1048,7 @@ async function loadLibrary(refresh = false) {
   $("#libSub").textContent = "Loading…";
   $(".lib-body").querySelector(".blank")?.remove();
   try {
-    const res = await api("/api/library" + (refresh ? "?refresh=1" : ""));
+    const res = await getLibrary(refresh);
     S.library = res.rows; S.libErrors = res.errors || {};
   } catch (e) {
     S.library = null; tb.innerHTML = "";
@@ -1706,7 +1713,7 @@ async function wizFinishOverlays() {
 }
 async function wizLoadLib() {
   // their own posters for the previews; samples if Silo isn't reachable
-  W.lib = await api("/api/library?refresh=true").then((r) => r.rows || []).catch(() => []);
+  W.lib = await getLibrary().then((r) => r.rows || []).catch(() => []);
 }
 async function quietSave() {
   syncCfg(await api("/api/config", { method: "PUT", body: S.cfg }));
@@ -2079,7 +2086,11 @@ async function init() {
   initCollections();
   watchRun();
   loadAssets();
-  await loadSources();
+  // A big library takes a moment to arrive: show the page now and fill in their titles when it
+  // does. Only a link to one of their posters has to wait for it.
+  const lib = loadSources();
+  const wanted = new URLSearchParams(location.search).get("poster");
+  if (wanted && !wanted.startsWith("sample:")) await lib;
   checkConn();
   if (S.cfg.updates?.auto_check !== false) checkUpdates(false).then(() => S.view === "settings" && !W.el && drawSettingsNav());
   // not set up yet: the wizard comes first, wherever the link pointed
@@ -2089,5 +2100,13 @@ async function init() {
   if (location.pathname.startsWith("/setup/")) setSource(S.source); // the designer underneath the wizard
   S.ready = true;
   await applyRoute();
+  if (!$("#posterImg").getAttribute("src")) $("#posterImg").src = `/api/poster/${encodeURIComponent(S.source)}`;
+  lib.then(() => {
+    // the designer opened on a sample: swap in a title of theirs, unless they've started working already
+    if (S.view !== "designer" || W.el || S.pickedSource || S.dirty || S.sel) return;
+    S.routing = true; // the same page, not a new step in the browser's history
+    try { selectOverlay(S.ovId); } finally { S.routing = false; }
+    syncUrl(false);
+  });
 }
 init();
