@@ -9,22 +9,68 @@ Two kinds:
          Placarrd matches those to titles on Silo and keeps a manual Silo
          collection in the list's order.
 
-Every collection Placarrd makes is tagged management_source="placarrd" with the
-collection's id as management_key. Placarrd never edits or deletes anything else.
+Every collection Placarrd makes carries a marker slug, "placarrd-<collection id>" (Silo keeps
+management_source/management_key only for its own managed modes, so those can't be relied on).
+Placarrd never edits or deletes anything else. A collection Silo already has under the same
+name is only taken over when the user says so (col["adopt"] = its Silo id).
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import re
 import time
 from datetime import date, datetime, timezone
 
 from . import languages, lists, missing as missing_titles, posters, store
+from .clients import ApiError
 from .templating import check
 
 log = logging.getLogger("placarrd")
 SOURCE = "placarrd"
+MARK = "placarrd-"  # the slug prefix that marks a Silo collection as Placarrd's
+
+
+def _slugify(text: str) -> str:
+    """As Silo makes slugs: lower case, runs of anything else become one hyphen."""
+    return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
+
+
+def marker(key: str) -> str:
+    """The slug Placarrd gives the Silo collection for this key ("<id>" or "<id>:<person>")."""
+    return MARK + _slugify(key)
+
+
+def has_marker(c: dict, key: str) -> bool:
+    slug, m = str(c.get("slug") or ""), marker(key)
+    return slug == m or re.fullmatch(re.escape(m) + r"-\d+", slug) is not None
+
+
+def ours(silo_cols: list[dict], keys, state: dict) -> dict[str, list[dict]]:
+    """Placarrd's collections on Silo, by key: by marker slug, by the Silo id we noted when we made
+    it, or by management fields (where Silo keeps them). A marked one whose key we no longer know
+    is returned under its slug, so it gets cleaned up."""
+    keys = set(keys) | set(state)
+    by_mark = {marker(k): k for k in keys}
+    by_sid = {str(v.get("silo_id")): k for k, v in state.items() if isinstance(v, dict) and v.get("silo_id")}
+    out: dict[str, list[dict]] = {}
+    for c in silo_cols:
+        key = None
+        slug = str(c.get("slug") or "")
+        if c.get("management_source") == SOURCE and c.get("management_key"):
+            key = str(c["management_key"])
+        elif slug.startswith(MARK):
+            key = by_mark.get(slug) or by_mark.get(re.sub(r"-\d+$", "", slug)) or slug
+        elif str(c.get("id")) in by_sid:
+            key = by_sid[str(c["id"])]
+        if key:
+            out.setdefault(key, []).append(c)
+    return out
+
+
+def name_taken(err: Exception) -> bool:
+    return getattr(err, "status", None) in (409, 422) and "name" in str(err).lower()
 STATE_FILE = "collections.json"
 IMPORTED = ("tmdb", "tmdb-list", "mdblist")  # lists Silo imports and refreshes itself
 LEGACY_HOURS = {"hourly": 1, "daily": 24, "weekly": 168}  # the old named schedules
@@ -102,6 +148,7 @@ def normalise(col: dict) -> dict:
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
     c["missing"] = missing_titles.defaults(c.get("missing"))
     c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
+    c["adopt"] = str(c.get("adopt") or "")
     c["poster"] = c.get("poster") if c.get("poster") in posters.MODES else "auto"
     c["languages_mode"] = "not" if c.get("languages_mode") == "not" else "only"
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
@@ -269,29 +316,49 @@ def pick(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
     return out[:col["limit"]] if col["limit"] else out
 
 
-def pick_list(col: dict, rows: list[dict], entries: list[dict], today: date | None = None) -> tuple[list[dict], list[dict]]:
-    """Titles on Silo from a list, in the list's order, and the list's titles that aren't on Silo."""
+def whole_list(col: dict) -> bool:
+    """The collection holds the whole list: titles not on Silo are there as placeholders."""
+    return bool((col.get("missing") or {}).get("placeholders"))
+
+
+def pick_slots(col: dict, rows: list[dict], entries: list[dict]) -> list[tuple[dict, dict | None]]:
+    """The list's titles that pass the collection's filters, in the list's order, each with its title
+    on Silo (None when Silo doesn't have it). When the collection holds the whole list, its limit
+    counts every title, on Silo or not, so this stops at the limit."""
     libs = set(col["libraries"])
     pool = [r for r in rows if (col["applies"] == "both" or r.get("kind") == col["applies"])
             and not (libs and r.get("library_ids") and not libs.intersection(r["library_ids"]))]
     match = lists.Matcher(pool)
-    members, missing, seen = [], [], set()
+    cap = col["limit"] if whole_list(col) and col["limit"] else 0
+    slots, seen = [], set()
     for e in entries:
+        if cap and len(slots) >= cap:
+            break
         if col["applies"] != "both" and e.get("kind") and e["kind"] != col["applies"]:
             continue
         if not lang_ok(col, e.get("language")):  # the list says which language it's in
             continue
         r = match.find(e)
+        if r is not None:
+            if not e.get("language") and not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
+                continue  # the list didn't say: Silo's (or Radarr's / Sonarr's) language
+            if r["content_id"] in seen:
+                continue
+            seen.add(r["content_id"])
+        slots.append((e, r))
+    return slots
+
+
+def pick_list(col: dict, rows: list[dict], entries: list[dict], today: date | None = None) -> tuple[list[dict], list[dict]]:
+    """Titles on Silo from a list, in the list's order, and the list's titles that aren't on Silo."""
+    members, missing = [], []
+    for e, r in pick_slots(col, rows, entries):
         if r is None:
             missing.append(e)
             continue
-        if not e.get("language") and not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
-            continue  # the list didn't say: Silo's (or Radarr's / Sonarr's) language
         if (r.get("fields") or {}).get("placeholder.active"):
             missing.append(e)  # only a placeholder is on Silo: it shows in the collection but still isn't there
-        if r["content_id"] not in seen:
-            seen.add(r["content_id"])
-            members.append(r)
+        members.append(r)
     members = order(col, members, today)
     return (members[:col["limit"]] if col["limit"] else members), missing
 
@@ -414,13 +481,19 @@ class Sync:
     def run(self) -> dict:
         cols = [normalise(c) for c in self.cfg.get("collections") or [] if isinstance(c, dict) and c.get("id")]
         try:
-            existing = [c for c in self.silo.admin_collections() if c.get("management_source") == SOURCE]
+            self.everything = self.silo.admin_collections()
         except Exception as e:
             self.say(f"Collections skipped: couldn't read Silo's collections ({e})")
             return self.counts
-        by_key = {}
-        for c in existing:
-            by_key.setdefault(str(c.get("management_key") or ""), []).append(c)
+        by_key = ours(self.everything, [c["id"] for c in cols], self.state)
+        for col in cols:  # one the user chose to take over: Silo's collection with the same name
+            sid = str(col.get("adopt") or "")
+            if col["enabled"] and sid and not by_key.get(col["id"]) and not per_user(col):
+                got = next((c for c in self.everything if str(c.get("id")) == sid), None)
+                if got:
+                    by_key[col["id"]] = [got]
+                    if not self.dry:
+                        self.say(f"Collection {col['name']}: now using Silo's existing collection “{got.get('title')}”")
         wanted = {c["id"] for c in cols if c["enabled"]}
         # anything of ours that no longer has a collection here (deleted or switched off) goes.
         # A per-person collection is keyed "<id>:<person>".
@@ -465,6 +538,19 @@ class Sync:
             self.resolver.save()
         return self.counts
 
+    def _name_clash(self, col: dict, key: str, title: str, err: Exception) -> None:
+        """Silo already has a collection with this name that isn't marked as ours: note it, so the
+        editor can offer to take it over. Never taken over without being asked."""
+        if not name_taken(err):
+            return
+        want = title.strip().casefold()
+        same = [c for c in getattr(self, "everything", []) if str(c.get("title") or "").strip().casefold() == want]
+        if same:
+            self._note(key, conflict={"silo_id": str(same[0]["id"]), "title": same[0].get("title") or title,
+                                      "items": same[0].get("item_count")})
+        raise ApiError(f"Silo already has a collection called “{title}”. Open this collection in Placarrd "
+                       "to use that one, or rename this one") from err
+
     def _sync_poster(self, col: dict, sid: str, key: str, title: str, created: bool) -> None:
         """Give the Silo collection its poster: generated, uploaded, or Silo's own. Sent only when it changes."""
         if self.dry or not sid:
@@ -492,6 +578,8 @@ class Sync:
         entry.update(kw)
         if "error" not in kw:
             entry.pop("error", None)
+        if "conflict" not in kw and "error" not in kw:
+            entry.pop("conflict", None)
         entry["checked"] = datetime.now(timezone.utc).isoformat()
 
     def _remove(self, silo_col: dict, key: str, drop_rows: bool = True) -> None:
@@ -641,10 +729,15 @@ class Sync:
             return
         changed = created = False
         if not found:
-            found = self.silo.create_collection({
-                "title": title, "description": col["description"], "collection_type": "manual",
-                "library_ids": libs, "visibility": vis,
-                "management_source": SOURCE, "management_key": key})
+            try:
+                found = self.silo.create_collection({
+                    "title": title, "description": col["description"], "collection_type": "manual",
+                    "library_ids": libs, "visibility": vis, "slug": marker(key),
+                    "management_source": SOURCE, "management_key": key})
+            except Exception as e:
+                self._name_clash(col, key, title, e)
+                raise
+            self._note(key, silo_id=str(found["id"]))  # remembered even if the rest fails
             created = True
             current = []
         else:
@@ -657,6 +750,8 @@ class Sync:
                 patch["visibility"] = vis
             if sorted(map(str, found.get("library_ids") or [])) != sorted(libs):
                 patch["library_ids"] = libs
+            if not has_marker(found, key):
+                patch["slug"] = marker(key)
             if patch:
                 self.silo.update_collection(str(found["id"]), patch)
                 changed = True
@@ -719,7 +814,12 @@ class Sync:
                     body["time_window"] = lst["time_window"]
             else:
                 body["url"] = lst["url"]
-            found = self.silo.import_collection(lst["provider"], body)
+            try:
+                found = self.silo.import_collection(lst["provider"], body)
+            except Exception as e:
+                self._name_clash(col, col["id"], col["name"], e)
+                raise
+            self._note(col["id"], silo_id=str(found.get("id") or ""))
             self.counts["created"] += 1
             self.say(f"Collection {col['name']}: imported by Silo")
             created = True
@@ -733,6 +833,8 @@ class Sync:
             patch["visibility"] = vis
         if (found.get("description") or "") != col["description"]:
             patch["description"] = col["description"]
+        if not has_marker(found, col["id"]):  # Silo's import names the slug after the title
+            patch["slug"] = marker(col["id"])
         if found.get("sync_schedule") and found["sync_schedule"] != cron_for(lst["hours"]):
             patch["sync_schedule"] = cron_for(lst["hours"])
         if patch:
