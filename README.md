@@ -47,7 +47,7 @@ Back {sonarr.premiere_in|month}                              → BACK MARCH 2027
 
 Formatters: `when`, `date`, `date_long`, `month`, `weekday`, `plural:one:many`, `ordinal`, `default:text`, `join:sep`.
 
-The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it shows the other overlays that would stack with it. It draws the overlay together with the ones ticked under **Shows with**, so you can line them up. **Final render** shows the exact image that will be uploaded.
+The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it draws the overlay together with the ones ticked under **Shows with**, so you can line them up. With **Auto-switch poster** on, picking an overlay in the list jumps the preview to a title that gets it; switch it off to keep the current poster while you go through your overlays. **Final render** shows the exact image that will be uploaded.
 
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
 
