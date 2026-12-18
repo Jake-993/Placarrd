@@ -24,7 +24,7 @@ const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top
 function newCollection(p = {}) {
   return { id: uid(), name: "New collection", kind: "rules", enabled: true, applies: "both", match: "all",
     conditions: [{ field: "", op: "lte", value: "" }], sort: { field: "", dir: "asc" }, limit: 50, libraries: [],
-    show_in_tab: true, hide_empty: true, description: "",
+    show_in_tab: true, hide_empty: true, description: "", languages: ["en"], languages_mode: "only",
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "" },
     window: { mode: "always", ranges: [], days: [] },
     ...JSON.parse(JSON.stringify(p)),
@@ -49,7 +49,7 @@ function fnv(text) {  // the same as collections.fnv in Python: a daily shuffle 
   return h;
 }
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const langOk = (col, lang) => !(col.languages || []).length || !lang || col.languages.includes(lang);
+const langOk = (col, lang) => !(col.languages || []).length || !lang || col.languages.includes(lang) !== (col.languages_mode === "not");
 function cmp(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; }
 function pickTitles(col, rows) {
   const conds = (col.conditions || []).filter((c) => c.field);
@@ -117,7 +117,7 @@ function colAction(act) {
   if (i < 0) return;
   if (act === "up" && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
   if (act === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
-  if (act === "dup") { const c = newCollection({ ...list[i], id: undefined, name: list[i].name + " copy" }); c.id = uid(); list.splice(i + 1, 0, c); C.id = c.id; }
+  if (act === "dup") { const c = newCollection({ ...list[i], languages: list[i].languages || [], id: undefined, name: list[i].name + " copy" }); c.id = uid(); list.splice(i + 1, 0, c); C.id = c.id; }
   if (act === "del") {
     if (!confirm(`Delete “${list[i].name}”? Its collection on Silo is removed at the next sync.`)) return;
     list.splice(i, 1); C.id = list[Math.min(i, list.length - 1)]?.id || null;
@@ -322,9 +322,10 @@ function drawColEditor() {
     h("p", { class: "helptext" }, anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
   box.append(sec("When it shows", windowEditor(col)));
 }
-/* ---- original language */
+/* ---- original language: picked languages as chips, a search box to add more */
 function languagePicker(col, provider) {
   col.languages ||= [];
+  col.languages_mode ||= "only";
   const names = S.meta.languages || {};
   const counts = {};
   for (const r of S.library || []) {
@@ -332,22 +333,48 @@ function languagePicker(col, provider) {
     const l = r.fields?.["silo.language"];
     if (l) counts[l] = (counts[l] || 0) + 1;
   }
-  const codes = [...new Set([...col.languages, ...Object.keys(counts)])]
-    .sort((a, b) => (counts[b] || 0) - (counts[a] || 0) || (names[a] || a).localeCompare(names[b] || b));
-  const open = C.langOpen === col.id;
-  const shown = open ? codes : codes.filter((c, i) => i < 8 || col.languages.includes(c));
-  const set = new Set(col.languages);
-  const box = h("div", { class: "lib-checks langs" }, shown.map((c) => h("label", { class: "check" },
-    h("input", { type: "checkbox", checked: set.has(c), onchange: (e) => {
-      if (e.target.checked) set.add(c); else set.delete(c);
-      col.languages = [...set].sort(); markDirty(); drawCollections();
-    } }), names[c] || c, counts[c] ? h("span", { class: "why" }, ` ${counts[c]}`) : null)),
-    codes.length > shown.length || open ? h("button", { class: "tool", onclick: () => { C.langOpen = open ? null : col.id; drawColEditor(); } }, open ? "Fewer" : `${codes.length - shown.length} more`) : null);
+  const nameOf = (c) => names[c] || c;
+  const set = (list) => {
+    col.languages = [...new Set(list)].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    markDirty(); drawCollections();
+    document.getElementById("langSearch")?.focus();
+  };
+  const chips = h("div", { class: "lang-chips" }, col.languages.map((c) => h("span", { class: "lang-chip" }, nameOf(c),
+    h("button", { type: "button", title: `Remove ${nameOf(c)}`, "aria-label": `Remove ${nameOf(c)}`,
+      onclick: () => set(col.languages.filter((x) => x !== c)) }, "×"))));
+  const menu = h("div", { class: "lang-menu", role: "listbox" });
+  let hits = [], at = 0;
+  const show = () => {
+    const q = input.value.trim().toLowerCase();
+    hits = Object.keys(names).filter((c) => !col.languages.includes(c) && (!q || c === q || nameOf(c).toLowerCase().includes(q)))
+      .sort((a, b) => (q && nameOf(b).toLowerCase().startsWith(q)) - (q && nameOf(a).toLowerCase().startsWith(q))
+        || (counts[b] || 0) - (counts[a] || 0) || nameOf(a).localeCompare(nameOf(b)))
+      .slice(0, 50);
+    at = Math.min(at, Math.max(hits.length - 1, 0));
+    menu.replaceChildren(...(hits.length ? hits.map((c, i) => h("div", { class: "lang-opt" + (i === at ? " on" : ""), role: "option",
+      onmousedown: (e) => { e.preventDefault(); set([...col.languages, c]); } },
+      h("span", {}, nameOf(c)), h("span", { class: "why" }, counts[c] ? `${counts[c]} in your library` : c)))
+      : [h("div", { class: "lang-opt none" }, "No language matches")]));
+    menu.classList.add("open");
+    menu.children[at]?.scrollIntoView?.({ block: "nearest" });
+  };
+  const input = h("input", { id: "langSearch", type: "text", autocomplete: "off", placeholder: col.languages.length ? "Add a language" : "Search languages",
+    onfocus: show, oninput: () => { at = 0; show(); }, onblur: () => menu.classList.remove("open"),
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % Math.max(hits.length, 1); show(); }
+      else if (e.key === "Enter") { e.preventDefault(); if (hits[at]) set([...col.languages, hits[at]]); }
+      else if (e.key === "Escape") { menu.classList.remove("open"); input.blur(); }
+      else if (e.key === "Backspace" && !input.value && col.languages.length) set(col.languages.slice(0, -1));
+    } });
   const where = !provider ? "Silo's language for each title (or Radarr's or Sonarr's)."
     : provider === "trakt" || provider === "simkl" ? "The language the list gives each title, else Silo's (or Radarr's or Sonarr's)."
     : "This list doesn't say, so Silo's language for each title is used (or Radarr's or Sonarr's).";
-  return [h("div", { class: "row" }, h("label", {}, "Language")), codes.length ? box : h("p", { class: "helptext" }, "No language data yet. Connect Silo to see your library's languages."),
-    h("p", { class: "helptext" }, (set.size ? "Only titles in these original languages. " : "None ticked: any language. ") + where)];
+  const said = !col.languages.length ? "No languages picked: any language. "
+    : col.languages_mode === "not" ? "Leaves out titles whose original language is one of these. " : "Only titles whose original language is one of these. ";
+  return [h("div", { class: "row" }, h("label", {}, "Language"),
+      colSeg(col, "languages_mode", [["only", "Only these"], ["not", "Not these"]])),
+    h("div", { class: "lang-pick" }, chips, h("div", { class: "lang-search" }, input, menu)),
+    h("p", { class: "helptext" }, said + where)];
 }
 /* ---- the order a list collection's titles go in */
 const LIST_ORDERS = [["", "asc", "The list's order"], ["silo.added_ago", "asc", "Recently added to Silo"], ["silo.released_ago", "asc", "Newest release"],
@@ -487,7 +514,7 @@ function posterGrid(items) {
 }
 let listPrevT = null;
 function drawListPreview(col, box, refresh = false) {
-  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.sort]);
+  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort]);
   const paint = (res) => {
     if (curCol() !== col) return;
     box.innerHTML = "";

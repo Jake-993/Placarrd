@@ -353,3 +353,31 @@ def test_trakt_gives_the_language(monkeypatch):
                       "/shows/trending": Resp([])})
     got = lists.read_trakt({"preset": "trending", "media_type": "all"}, {"client_id": "k"}, 10)
     assert got[0]["language"] == "ko"
+
+
+def test_not_these_languages_leaves_them_out():
+    rows = [lang_row("a", "A", "fr", **{"silo.rating_imdb": 8}), lang_row("b", "B", "en", **{"silo.rating_imdb": 7}),
+            lang_row("c", "C", None, **{"silo.rating_imdb": 6})]
+    col = collections.normalise({"id": "x", "name": "X", "conditions": [{"field": "silo.rating_imdb", "op": "gte", "value": "1"}],
+                                 "languages": ["fr"], "languages_mode": "not"})
+    assert col["languages_mode"] == "not"
+    assert [r["content_id"] for r in collections.pick(col, rows)] == ["b", "c"]  # unknown language still passes
+    assert collections.normalise({"id": "y", "languages_mode": "weird"})["languages_mode"] == "only"
+
+
+def test_every_iso_language_is_named():
+    from app import languages
+    assert len(languages.NAMES) > 180
+    assert languages.code("Yoruba") == "yo" and languages.code("ka") == "ka" and languages.code("Farsi") == "fa"
+    assert languages.name("cy") == "Welsh"
+
+
+def test_new_collections_start_on_english_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    c = TestClient(main.app)
+    made = c.post("/api/collections", json={"name": "New"}).json()
+    assert made["languages"] == ["en"] and made["languages_mode"] == "only"
+    anyl = c.post("/api/collections", json={"name": "Any", "languages": []}).json()
+    assert anyl["languages"] == []

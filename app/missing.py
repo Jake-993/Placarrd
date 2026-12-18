@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 
-from . import store
+from . import languages, store
 from .sources import _session
 
 log = logging.getLogger("placarrd")
@@ -201,8 +201,7 @@ def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, sa
         got = resolver.resolve(e)
         if not got:
             continue
-        langs = col.get("languages") or []
-        if langs and not e.get("language") and got.get("language") and got["language"] not in langs:
+        if not e.get("language") and got.get("language") and not languages.allowed(col, got["language"]):
             continue  # the list didn't say, Radarr/Sonarr did: not a language this collection wants
         key = f"{got['kind']}:{got['id']}"
         if m["placeholders"] and len(out["placeholders"]) < m["max_placeholders"]:
