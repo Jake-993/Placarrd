@@ -63,13 +63,44 @@ def status():
 
 class PreviewReq(BaseModel):
     collection: dict
+    refresh: bool = False
 
 
-@router.post("/preview", summary="Titles a collection would hold today, without saving it")
+def _item(r: dict) -> dict:
+    return {"content_id": r["content_id"], "title": r["title"], "year": r["year"], "kind": r["kind"]}
+
+
+@router.post("/preview", summary="Titles a collection would hold today, without saving it",
+             description="For a list Placarrd reads (Trakt, Simkl, Seerr, IMDb, Letterboxd) this reads the list "
+                         "(cached until its schedule says to read it again; refresh reads it now) and also returns "
+                         "the list's titles that aren't on Silo. A Seerr collection with one per person lists each person.")
 def preview(req: PreviewReq):
-    got = collections.pick(req.collection, _main()._plan())
-    return {"count": len(got), "items": [{"content_id": r["content_id"], "title": r["title"], "year": r["year"],
-                                          "kind": r["kind"]} for r in got[:200]]}
+    col = collections.normalise(req.collection)
+    rows = _main()._plan()
+    if not collections.read_by_placarrd(col):
+        got = collections.pick(col, rows)
+        return {"count": len(got), "items": [_item(r) for r in got[:200]]}
+    col["id"] = str(col.get("id") or "preview")
+    try:
+        read = collections.read_list(col, store.load_config().get("sources") or {}, force=req.refresh)
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    entries = read["entries"]
+    out = {"listed": len(entries), "read": read["read"], "error": read["error"]}
+    if collections.per_user(col):
+        people, total, missing = [], [], []
+        for g in collections.by_person(entries).values():
+            members, miss = collections.pick_list(col, rows, g["entries"])
+            people.append({"name": g["name"], "title": collections.person_title(col, g["name"]),
+                           "count": len(members), "missing": len(miss)})
+            total += members
+            missing += miss
+        got = total
+        out["people"] = people
+    else:
+        got, missing = collections.pick_list(col, rows, entries)
+    return {**out, "count": len(got), "items": [_item(r) for r in got[:200]], "missing": len(missing),
+            "missing_items": [collections._brief(e) for e in missing[:100]]}
 
 
 class SyncReq(BaseModel):
@@ -118,7 +149,12 @@ def _scope(scope: str, library_id: str | None) -> tuple[str, str | None]:
 def rows(scope: str = "home", library_id: str | None = None):
     scope, lib = _scope(scope, library_id)
     silo = _silo()
-    secs = _silo_call(silo.sections, scope, lib)
+    try:
+        secs = silo.sections(scope, lib)
+    except Exception as e:
+        if getattr(e, "status", None) == 404:  # a Silo without customisable pages: nothing to arrange
+            return {"scope": scope, "library_id": lib, "rows": [], "unsupported": True}
+        raise HTTPException(502, engine.short_error(e))
     order = _silo_call(silo.section_order, scope, lib)
     ours = {}
     for key, st in collections.load_state().items():
@@ -202,7 +238,7 @@ def delete_collection(cid: str):
     return {"ok": True}
 
 
-@router.get("/{cid}/titles", summary="Titles a rules collection holds today, in order")
+@router.get("/{cid}/titles", summary="Titles a collection holds today, in order (and, for lists, what isn't on Silo)")
 def titles(cid: str):
     return preview(PreviewReq(collection=get_collection(cid)))
 

@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
-from . import collections, collections_api, engine, placeholders, store, updates, version, webhooks
+from . import collections, collections_api, engine, lists, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -141,6 +141,7 @@ def meta():
         "fields": [{"key": k, "label": lab, "type": t, "kind": kind, "source": src, "source_name": names[src]}
                    for src, group in FIELDS.items() for (k, lab, t, kind, _) in group],
         "types": TYPES, "samples": SAMPLES, "ops": OPS, "sources": SOURCES,
+        "lists": {"providers": lists.PROVIDERS, "seerr_status": lists.SEERR_STATUS},
         "formatters": [
             ["when", "today · tomorrow · in 5 days · 3 days ago"], ["recent", "today · yesterday · this week · this month"], ["date", "WED 23 DEC"], ["date_long", "23 DECEMBER"],
             ["month", "MARCH 2027"], ["weekday", "WED"], ["plural:person:people", "person or people, by the number"],

@@ -10,6 +10,12 @@ function colSlug(c) {
   return same.length > 1 ? `${base}-${same.indexOf(c) + 1}` : base;
 }
 const findCol = (key) => cols().find((c) => colSlug(c) === key || c.id === key);
+const IMPORTED = ["tmdb", "tmdb-list", "mdblist"];  // lists Silo imports and refreshes itself
+const LIST_SOURCES = [["tmdb", "A TMDB chart"], ["tmdb-list", "A public TMDB list"], ["mdblist", "An MDBList list"],
+  ["trakt", "Trakt"], ["simkl", "Simkl"], ["seerr", "Seerr requests"], ["imdb", "IMDb"], ["letterboxd", "Letterboxd"]];
+const readByUs = (col) => col.kind === "list" && !IMPORTED.includes(col.list?.provider);
+const perUser = (col) => readByUs(col) && col.list.provider === "seerr" && col.list.preset === "per_user";
+const provMeta = (p) => S.meta.lists?.providers?.[p] || { name: p, presets: {} };
 const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top rated", now_playing: "Now playing (movies)",
   upcoming: "Upcoming (movies)", airing_today: "Airing today (shows)", on_the_air: "On the air (shows)" };
 
@@ -20,7 +26,7 @@ function newCollection(p = {}) {
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "" },
     window: { mode: "always", ranges: [], days: [] },
     ...JSON.parse(JSON.stringify(p)),
-    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", ...(p.list || {}) },
+    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", status: "all", ...(p.list || {}) },
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "", ...(p.rows || {}) },
     window: { mode: "always", ranges: [], days: [], ...(p.window || {}) } };
 }
@@ -70,6 +76,11 @@ function colSummary(col) {
   const st = C.status[col.id] || {};
   if (!col.enabled) return "Off";
   if (col.window && col.window.mode !== "always" && !windowOpen(col)) return "Not showing today";
+  if (readByUs(col)) {
+    const pm = provMeta(col.list.provider);
+    const n = st.count != null ? ` · ${st.count} on Silo` + (st.missing ? `, ${st.missing} not` : "") : "";
+    return `${pm.name} · ${pm.presets[col.list.preset] || col.list.preset}${perUser(col) && st.people ? ` · ${st.people} people` : n}` + (st.error ? " · problem" : "");
+  }
   if (col.kind === "list") {
     const what = col.list.provider === "tmdb" ? `TMDB ${TMDB_PRESETS[col.list.preset] || col.list.preset}` : col.list.provider === "mdblist" ? "MDBList list" : "TMDB list";
     return `${what} · synced by Silo`;
@@ -105,15 +116,17 @@ async function drawColNewMenu() {
   const m = $("#newColMenu");
   m.innerHTML = "";
   C.starters ||= await api("/api/collections/starters").catch(() => []);
-  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; cols().push(c); C.id = c.id; markDirty(); drawCollections(); syncUrl(true); m.classList.remove("open"); };
+  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; delete c.label; cols().push(c); C.id = c.id; markDirty(); drawCollections(); syncUrl(true); m.classList.remove("open"); };
   m.append(h("button", { onclick: () => add({}) }, "Blank collection"));
-  const groups = [["From your services", C.starters.filter((s) => s.kind === "rules")], ["Lists Silo keeps up to date", C.starters.filter((s) => s.kind === "list")]];
+  const groups = [["From your services", C.starters.filter((s) => s.kind === "rules")],
+    ["Lists Silo keeps up to date", C.starters.filter((s) => s.kind === "list" && IMPORTED.includes(s.list.provider))],
+    ["Lists Placarrd reads", C.starters.filter((s) => s.kind === "list" && !IMPORTED.includes(s.list.provider))]];
   for (const [label, items] of groups) {
     m.append(h("div", { class: "menu-sep" }, label));
     for (const s of items) {
       const on = s.needs === "silo" || S.cfg.sources[s.needs]?.enabled;
       const src = S.meta.sources.find((x) => x.key === s.needs);
-      m.append(h("button", { title: s.about || "", onclick: () => add(s) }, h("span", {}, s.name),
+      m.append(h("button", { title: s.about || "", onclick: () => add(s) }, h("span", {}, s.label || s.name),
         !on && src ? h("span", { class: "why" }, `${src.name} is off`) : null));
     }
   }
@@ -214,27 +227,61 @@ function drawColEditor() {
       h("p", { class: "helptext" }, "Titles with no value for the sort go last.")));
   } else {
     const L = col.list;
-    const prov = h("select", {}, [["tmdb", "A TMDB chart"], ["tmdb-list", "A public TMDB list"], ["mdblist", "An MDBList list"]].map(([v, t]) => h("option", { value: v, selected: L.provider === v }, t)));
-    prov.onchange = () => { L.provider = prov.value; markDirty(); drawCollections(); };
+    const prov = h("select", {}, LIST_SOURCES.map(([v, t]) => h("option", { value: v, selected: L.provider === v }, t)));
+    prov.onchange = () => {
+      L.provider = prov.value;
+      const pre = Object.keys(L.provider === "tmdb" ? TMDB_PRESETS : provMeta(L.provider).presets);
+      if (!pre.includes(L.preset)) L.preset = pre[0] || "";
+      markDirty(); drawCollections();
+    };
     const rows = [h("div", { class: "row" }, h("label", {}, "Source"), prov)];
-    if (L.provider === "tmdb") {
-      const pre = h("select", {}, Object.entries(TMDB_PRESETS).map(([v, t]) => h("option", { value: v, selected: L.preset === v }, t)));
+    const presetSel = (presets, label) => {
+      const pre = h("select", {}, Object.entries(presets).map(([v, t]) => h("option", { value: v, selected: L.preset === v }, t)));
       pre.onchange = () => { L.preset = pre.value; markDirty(); drawCollections(); };
-      rows.push(h("div", { class: "row" }, h("label", {}, "Chart"), pre));
+      return h("div", { class: "row" }, h("label", {}, label), pre);
+    };
+    const media = () => h("div", { class: "row" }, h("label", {}, "Show"), colSeg(col, "media_type", [["all", "Both"], ["movie", "Movies"], ["tv", "Shows"]], "list"));
+    if (L.provider === "tmdb") {
+      rows.push(presetSel(TMDB_PRESETS, "Chart"));
       if (["trending"].includes(L.preset)) {
-        rows.push(h("div", { class: "row" }, h("label", {}, "Show"), colSeg(col, "media_type", [["all", "Both"], ["movie", "Movies"], ["tv", "Shows"]], "list")));
+        rows.push(media());
         rows.push(h("div", { class: "row" }, h("label", {}, "Period"), colSeg(col, "time_window", [["day", "Today"], ["week", "This week"]], "list")));
       }
-    } else {
+    } else if (IMPORTED.includes(L.provider)) {
       rows.push(h("div", { class: "row" }, h("label", {}, "Link"), colInput(L, "url", { placeholder: L.provider === "mdblist" ? "https://mdblist.com/lists/…" : "https://www.themoviedb.org/list/…" })));
       if (L.provider === "mdblist") rows.push(h("p", { class: "helptext" }, "Public lists need no key. For private lists, add your own MDBList API key in Silo under Admin → Integrations → Providers."));
+    } else {
+      const pm = provMeta(L.provider);
+      const src = S.meta.sources.find((x) => x.key === pm.needs);
+      if (src && !S.cfg.sources[src.key]?.enabled) {
+        rows.push(h("p", { class: "warn" }, `${src.name} is off. Add your own key under `, h("a", { href: `/settings/${src.key}` }, `Settings → ${src.name}`), " and turn it on."));
+      }
+      const presets = pm.presets || {};
+      if (Object.keys(presets).length > 1) rows.push(presetSel(presets, L.provider === "seerr" ? "Make" : "List"));
+      if (L.preset === "list") {
+        const ph = { trakt: "https://trakt.tv/users/name/lists/list-name", imdb: "https://www.imdb.com/list/ls012345678/",
+          letterboxd: "https://letterboxd.com/name/list/list-name/" }[L.provider];
+        rows.push(h("div", { class: "row" }, h("label", {}, "Link"), colInput(L, "url", { placeholder: ph }, true)));
+        rows.push(h("p", { class: "helptext" }, L.provider === "letterboxd" ? "Public lists and watchlists. Letterboxd only has movies."
+          : L.provider === "imdb" ? "Public lists and watchlists (/user/ur…/watchlist)." : "Public lists, official lists and watchlists."));
+      }
+      if (L.provider === "seerr") {
+        const sts = h("select", {}, Object.entries(S.meta.lists?.seerr_status || {}).map(([v, t]) => h("option", { value: v, selected: L.status === v }, t)));
+        sts.onchange = () => { L.status = sts.value; markDirty(); drawCollections(); };
+        rows.push(h("div", { class: "row" }, h("label", {}, "Requests"), sts));
+        if (L.preset === "per_user") rows.push(h("p", { class: "helptext" }, "Each person gets their own collection, named from this one. Put {user} in the name where their name goes, for example “{user}'s requests”."));
+      }
+      rows.push(h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])));
     }
     const sch = h("select", {}, [["hourly", "Every hour"], ["daily", "Every day"], ["weekly", "Every week"]].map(([v, t]) => h("option", { value: v, selected: L.schedule === v }, t)));
     sch.onchange = () => { L.schedule = sch.value; markDirty(); };
-    rows.push(h("div", { class: "row" }, h("label", {}, "Refresh"), sch));
-    rows.push(h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles at most")));
+    rows.push(h("div", { class: "row" }, h("label", {}, readByUs(col) ? "Read it" : "Refresh"), sch));
+    rows.push(h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }),
+      h("span", { class: "why" }, readByUs(col) ? (perUser(col) ? "titles each (0 keeps all)" : "titles (0 keeps all)") : "titles at most")));
     box.append(sec("List", ...rows,
-      h("p", { class: "helptext" }, "Silo reads this list itself on that schedule and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
+      h("p", { class: "helptext" }, readByUs(col)
+        ? "Placarrd reads this list on that schedule and keeps a collection on Silo of the titles you already have, in the list's order. Titles you don't have are listed under Today."
+        : "Silo reads this list itself on that schedule and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
   }
 
   const tick = (obj, key, label, help) => h("label", { class: "check", title: help || "" },
@@ -247,8 +294,9 @@ function drawColEditor() {
     h("div", { class: "row" }, h("label", {}, "Libraries")), libraryPicker(col),
     h("div", { style: "margin-top:10px;display:grid;gap:8px" },
       tick(col, "show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo, unless a row shows it."),
-      col.kind === "rules" ? tick(col, "hide_empty", "Hide it while nothing matches") : null)));
-  box.append(sec("Rows",
+      col.kind === "rules" || readByUs(col) ? tick(col, "hide_empty", "Hide it while nothing matches") : null)));
+  if (perUser(col)) box.append(sec("Rows", h("p", { class: "helptext" }, "Collections made for each person show on the library's Collections tab. They don't get rows of their own.")));
+  else box.append(sec("Rows",
     h("div", { style: "display:grid;gap:8px" },
       tick(R, "home", "A row on Home"),
       tick(R, "library_pages", "A row on its library pages"),
@@ -294,6 +342,7 @@ function drawColPreview() {
   if (!col) return;
   const st = C.status[col.id] || {};
   const head = h("div", { class: "panel-head" }, "Today");
+  if (readByUs(col)) { drawListPreview(col, box); return; }
   if (col.kind === "list") {
     box.append(head, h("div", { class: "col-note" },
       h("p", {}, "Silo fills this one from the list and only shows titles you already have."),
@@ -321,6 +370,56 @@ function drawColPreview() {
   box.append(grid);
   if (got.length > 120) box.append(h("p", { class: "helptext", style: "padding:0 14px 14px" }, `And ${got.length - 120} more.`));
 }
+function posterGrid(items) {
+  return h("div", { class: "col-grid" }, items.slice(0, 120).map((r) => h("figure", { title: `${r.title} (${r.year || "?"})` },
+    h("img", { loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=150`, alt: "" }),
+    h("figcaption", {}, h("span", {}, r.title)))));
+}
+let listPrevT = null;
+function drawListPreview(col, box, refresh = false) {
+  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name]);
+  const paint = (res) => {
+    if (curCol() !== col) return;
+    box.innerHTML = "";
+    const again = h("button", { class: "btn ghost", onclick: () => drawListPreview(col, box, true) }, "Read the list again");
+    if (res.error && !res.items) {
+      box.append(h("div", { class: "panel-head" }, "Today"), h("div", { class: "col-note" }, h("p", { class: "warn" }, `Couldn't read the list: ${res.error}`), again));
+      return;
+    }
+    const when = res.read ? new Date(res.read * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+    box.append(h("div", { class: "panel-head" }, `Today · ${res.count} on Silo` + (res.missing ? ` · ${res.missing} not` : "")),
+      h("div", { class: "col-note list-note" },
+        h("p", {}, `${res.listed} titles on the list${when ? `, read ${when}` : ""}.`),
+        res.error ? h("p", { class: "warn" }, `The last read failed (${res.error}), so this is the copy before it.`) : null, again));
+    if (res.people) {
+      box.append(h("ul", { class: "people" }, res.people.map((p) => h("li", {}, h("span", { class: "nm" }, p.title),
+        h("span", { class: "why" }, `${p.count} on Silo` + (p.missing ? ` · ${p.missing} not` : ""))))));
+    }
+    if (res.items.length) box.append(posterGrid(res.items));
+    else box.append(h("div", { class: "col-note" }, h("p", {}, "None of the list's titles are on Silo yet." + (col.hide_empty ? " It stays hidden on Silo until one is." : ""))));
+    if (res.missing_items?.length) {
+      box.append(h("details", { class: "missing" }, h("summary", {}, `Not on Silo (${res.missing})`),
+        h("ol", {}, res.missing_items.map((m) => h("li", {}, m.title || m.imdb_id || `TMDB ${m.tmdb_id}`, m.year ? h("span", { class: "why" }, ` ${m.year}`) : null,
+          m.user ? h("span", { class: "why" }, ` · ${m.user}`) : null)))));
+    }
+  };
+  if (!refresh && C.listPrev?.key === key && C.listPrev.res) { paint(C.listPrev.res); return; }
+  if ((col.list.preset === "list") && !col.list.url) {
+    box.innerHTML = "";
+    box.append(h("div", { class: "panel-head" }, "Today"), h("div", { class: "col-note" }, h("p", {}, "Paste a list link to see which of its titles you have.")));
+    return;
+  }
+  box.innerHTML = "";
+  box.append(h("div", { class: "panel-head" }, "Today"), h("div", { class: "col-note" }, h("p", {}, "Reading the list…")));
+  clearTimeout(listPrevT);
+  listPrevT = setTimeout(async () => {
+    let res;
+    try { res = await api("/api/collections/preview", { method: "POST", body: { collection: col, refresh } }); }
+    catch (e) { res = { error: e.message }; }
+    if (!res.error || res.items) C.listPrev = { key, res };
+    paint(res);
+  }, refresh ? 0 : 400);
+}
 /* ------------------------------------------------------ rows on Silo's pages */
 async function drawRowsTab() {
   const box = $("#colRows");
@@ -337,7 +436,7 @@ async function drawRowsTab() {
   let data;
   try { data = await api(`/api/collections/rows?${q}`); } catch (e) { list.innerHTML = ""; list.append(h("li", { class: "empty-li" }, `Couldn't read Silo's rows: ${e.message}`)); return; }
   list.innerHTML = "";
-  if (!data.rows.length) list.append(h("li", { class: "empty-li" }, "No rows on this page yet."));
+  if (!data.rows.length) list.append(h("li", { class: "empty-li" }, data.unsupported ? "This version of Silo doesn't have arrangeable rows." : "No rows on this page yet."));
   let dragged = null;
   const order = () => $$("li[data-id]", list).map((li) => li.dataset.id);
   const commit = async () => {
