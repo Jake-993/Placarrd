@@ -80,6 +80,42 @@ def _fingerprint(layers: list, fields: dict) -> str:
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
+def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
+    """One Silo title: its fields from every source and the overlays it gets."""
+    ids = _ids(it)
+    fields = {"silo.title": it.get("title"), "silo.year": it.get("year"), "silo.type": kind, **_silo_dates(it, clock)}
+    matched = []
+    for src, idx in indexes.items():
+        got = idx.get(ids, kind)
+        if got:
+            matched.append(src)
+            fields.update(got)
+    # fall back to Sonarr/Radarr dates when Silo doesn't expose its own
+    if "silo.released_ago" not in fields and "silo.released_in" not in fields:
+        alt = fields.get("radarr.release_ago", fields.get("radarr.cinema_ago", fields.get("sonarr.first_aired_ago")))
+        if alt is not None:
+            fields["silo.released_ago"] = alt
+    if "silo.added_ago" not in fields:
+        alt = fields.get("radarr.added_ago", fields.get("sonarr.added_ago"))
+        if alt is not None:
+            fields["silo.added_ago"] = alt
+    if fields.get("placeholder.active"):
+        fields.pop("silo.added_ago", None)  # a placeholder isn't really new on Silo
+    chosen = choose(cfg["overlays"], fields, kind)
+    return {"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"),
+            "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
+            "overlays": [o["id"] for o in chosen]}
+
+
+# What the last full plan saw, so a webhook can refresh one title without re-reading everything.
+LAST = {"indexes": None}
+SILO_IDS = "silo_ids.json"
+
+
+def id_keys(kind: str, ids: dict) -> list[str]:
+    return [f"{kind}:{k}:{v}" for k, v in sorted(ids.items()) if v]
+
+
 def plan(cfg: dict) -> tuple[list[dict], dict]:
     silo = silo_client(cfg)
     lib = cfg["silo"].get("library_id") or None
@@ -88,35 +124,20 @@ def plan(cfg: dict) -> tuple[list[dict], dict]:
         if cfg["silo"].get("movies" if kind == "movie" else "series", True):
             items += [(kind, it) for it in silo.list_items(kind, lib)]
     indexes, errors = gather(cfg["sources"], cfg["timezone"])
+    LAST["indexes"] = indexes
     from .sources import Clock
     clock = Clock(cfg["timezone"])
-    rows = []
+    rows, where = [], {}
     for kind, it in items:
         if not isinstance(it, dict) or not it.get("content_id"):
             continue  # malformed row from Silo: skip it rather than stop the run
-        ids = _ids(it)
-        fields = {"silo.title": it.get("title"), "silo.year": it.get("year"), "silo.type": kind, **_silo_dates(it, clock)}
-        matched = []
-        for src, idx in indexes.items():
-            got = idx.get(ids, kind)
-            if got:
-                matched.append(src)
-                fields.update(got)
-        # fall back to Sonarr/Radarr dates when Silo doesn't expose its own
-        if "silo.released_ago" not in fields and "silo.released_in" not in fields:
-            alt = fields.get("radarr.release_ago", fields.get("radarr.cinema_ago", fields.get("sonarr.first_aired_ago")))
-            if alt is not None:
-                fields["silo.released_ago"] = alt
-        if "silo.added_ago" not in fields:
-            alt = fields.get("radarr.added_ago", fields.get("sonarr.added_ago"))
-            if alt is not None:
-                fields["silo.added_ago"] = alt
-        if fields.get("placeholder.active"):
-            fields.pop("silo.added_ago", None)  # a placeholder isn't really new on Silo
-        chosen = choose(cfg["overlays"], fields, kind)
-        rows.append({"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"),
-                     "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
-                     "overlays": [o["id"] for o in chosen]})
+        for key in id_keys(kind, _ids(it)):
+            where.setdefault(key, []).append(str(it["content_id"]))
+        rows.append(build_row(kind, it, indexes, clock, cfg))
+    try:
+        store._write(SILO_IDS, where)
+    except OSError:
+        pass
     return rows, errors
 
 
@@ -181,9 +202,10 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
                        "applied": datetime.now(timezone.utc).isoformat()}
 
 
-def run(dry: bool = False, force: bool = False) -> None:
+def run(dry: bool = False, force: bool = False, wait: float = 0) -> None:
+    """wait: seconds to wait for a webhook refresh that's busy (they take seconds)."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    if not _run_lock.acquire(blocking=False):
+    if not (_run_lock.acquire(timeout=wait) if wait else _run_lock.acquire(blocking=False)):
         return
     try:
         RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={}, progress=[0, 0])
@@ -270,7 +292,7 @@ def run(dry: bool = False, force: bool = False) -> None:
 
 
 def restore_all() -> None:
-    if not _run_lock.acquire(blocking=False):
+    if not _run_lock.acquire(timeout=120):
         return
     try:
         RUN.update(running=True, dry=False, started=time.time(), finished=None, log=[], results=[], summary={})
@@ -326,7 +348,7 @@ def scheduler() -> None:
                     last_daily = now.date()
                 last_any = time.time()
                 log.info("scheduled %s run", which)
-                run()
+                run(wait=300)
         except Exception as e:
             log.warning("scheduler: %s", e)
         time.sleep(20)

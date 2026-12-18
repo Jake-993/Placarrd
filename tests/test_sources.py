@@ -202,3 +202,32 @@ def test_gather_isolates_failures(monkeypatch):
 def test_bad_timezone_falls_back():
     assert str(Clock("Europe/Lon").tz) == "UTC" and str(Clock("").tz) == "UTC" and str(Clock(None).tz) == "UTC"
     assert str(Clock(" Europe/London ").tz) == "Europe/London"
+
+
+# ------------------------------------------------------------------ one title (webhooks)
+def test_sonarr_one_series_matches_full_fetch(monkeypatch, clock):
+    shows = [{"id": 1, "title": "A", "tvdbId": 11, "seasons": [{"seasonNumber": 1}], "tags": [1]},
+             {"id": 2, "title": "B", "tvdbId": 22, "seasons": [{"seasonNumber": 1}], "tags": []}]
+    eps = [{"seriesId": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": iso(-3), "hasFile": True},
+           {"seriesId": 1, "seasonNumber": 1, "episodeNumber": 2, "airDateUtc": iso(4)},
+           {"seriesId": 1, "seasonNumber": 1, "episodeNumber": 3, "airDateUtc": iso(900)},  # outside the calendar window
+           {"seriesId": 1, "seasonNumber": 1, "episodeNumber": 4},                            # no air date
+           {"seriesId": 2, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": iso(2)}]
+    calls = fake(monkeypatch, [("/tag", [{"id": 1, "label": "4k"}]), ("/series/1", shows[0]), ("/series", shows),
+                               ("/calendar", [e for e in eps if e.get("airDateUtc") and e["episodeNumber"] != 3]),
+                               ("/episode", lambda p: [e for e in eps if e["seriesId"] == p["seriesId"]])])
+    full = sources.fetch_sonarr({"url": "http://s", "api_key": "k"}, clock).get({"tvdb_id": "11"}, "series")
+    calls.clear()
+    one = sources.fetch_sonarr({"url": "http://s", "api_key": "k"}, clock, series_id=1)
+    assert one.get({"tvdb_id": "11"}, "series") == full and full["sonarr.next_episode"] == "S01E02"
+    assert one.get({"tvdb_id": "22"}, "series") == {}
+    assert not any("/calendar" in u or u.endswith("/series") for u, _ in calls)
+
+
+def test_radarr_one_movie(monkeypatch, clock):
+    movies = [{"id": 1, "tmdbId": 5, "hasFile": True, "movieFile": {"quality": {"quality": {"name": "Bluray-2160p", "resolution": 2160}}}},
+              {"id": 2, "tmdbId": 6}]
+    calls = fake(monkeypatch, [("/tag", []), ("/movie/1", movies[0]), ("/movie", movies)])
+    idx = sources.fetch_radarr({"url": "http://r", "api_key": "k"}, clock, movie_id=1)
+    assert idx.get({"tmdb_id": "5"}, "movie")["radarr.resolution"] == 2160 and idx.count == 1
+    assert [u for u, _ in calls][-1].endswith("/movie/1")

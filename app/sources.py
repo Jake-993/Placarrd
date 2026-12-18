@@ -212,14 +212,20 @@ class Clock:
 
 
 # ---------------------------------------------------------------- sonarr
-def fetch_sonarr(c: dict, clock: Clock, tags_only=False) -> Index:
+def fetch_sonarr(c: dict, clock: Clock, tags_only=False, series_id: int | None = None) -> Index:
+    """Every show, or with series_id just that one (for webhooks)."""
     s = _session({"X-Api-Key": c["api_key"]})
     base = c["url"].rstrip("/")
     tags = {t["id"]: t["label"] for t in _get(s, f"{base}/api/v3/tag")}
-    series = _get(s, f"{base}/api/v3/series")
-    cal = _get(s, f"{base}/api/v3/calendar", unmonitored="true", includeSeries="false",
-               start=(clock.now - timedelta(days=120)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               end=(clock.now + timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    start, end = clock.now - timedelta(days=120), clock.now + timedelta(days=400)
+    if series_id is not None:
+        series = [_get(s, f"{base}/api/v3/series/{int(series_id)}")]
+        cal = [e for e in _get(s, f"{base}/api/v3/episode", seriesId=int(series_id))
+               if _ts(e.get("airDateUtc")) and start <= _ts(e["airDateUtc"]) <= end]
+    else:
+        series = _get(s, f"{base}/api/v3/series")
+        cal = _get(s, f"{base}/api/v3/calendar", unmonitored="true", includeSeries="false",
+                   start=start.strftime("%Y-%m-%dT%H:%M:%SZ"), end=end.strftime("%Y-%m-%dT%H:%M:%SZ"))
     eps = defaultdict(list)
     for e in cal:
         if e.get("seasonNumber", 0) > 0 and _ts(e.get("airDateUtc")):
@@ -263,12 +269,14 @@ def fetch_sonarr(c: dict, clock: Clock, tags_only=False) -> Index:
 
 
 # ---------------------------------------------------------------- radarr
-def fetch_radarr(c: dict, clock: Clock) -> Index:
+def fetch_radarr(c: dict, clock: Clock, movie_id: int | None = None) -> Index:
+    """Every movie, or with movie_id just that one (for webhooks)."""
     s = _session({"X-Api-Key": c["api_key"]})
     base = c["url"].rstrip("/")
     tags = {t["id"]: t["label"] for t in _get(s, f"{base}/api/v3/tag")}
     idx = Index()
-    for m in _get(s, f"{base}/api/v3/movie"):
+    movies = [_get(s, f"{base}/api/v3/movie/{int(movie_id)}")] if movie_id is not None else _get(s, f"{base}/api/v3/movie")
+    for m in movies:
         f = {"radarr.tags": [tags.get(t, str(t)) for t in m.get("tags", [])],
              "radarr.monitored": bool(m.get("monitored")), "radarr.downloaded": bool(m.get("hasFile")),
              "radarr.studio": m.get("studio"), "radarr.genres": m.get("genres") or [],
