@@ -202,6 +202,17 @@ def write_placeholder(root: Path, item: dict) -> Path:
     return folder
 
 
+def _refresh_clip(vid: Path) -> None:
+    """Placeholders made with an older stock clip get the current one."""
+    try:
+        if vid.exists() and vid.stat().st_size != CLIP.stat().st_size:
+            tmp = vid.with_name(vid.name + ".part")
+            shutil.copyfile(CLIP, tmp)
+            tmp.replace(vid)
+    except OSError as e:
+        log.info("couldn't update clip %s: %s", vid, e)
+
+
 # ------------------------------------------------------------------ trailers (optional)
 def _youtube_id(item: dict, cfg: dict) -> str | None:
     t = item.get("trailer") or {}
@@ -279,6 +290,8 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
         ok = prev and (Path(prev["path"]) / MARKER).is_file()
         if ok:
             counts["kept"] += 1
+            if not dry and (prev.get("trailer_state") or {}).get("state") != "done":
+                _refresh_clip(video_path(root, item))
         elif dry:
             say(f"would add placeholder: {item['title']}")
             counts["created"] += 1
