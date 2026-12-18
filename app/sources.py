@@ -123,8 +123,8 @@ SOURCES = [
      "about": "Puts monitored Radarr and Sonarr titles that aren't out yet on Silo, with a Coming soon poster. "
               "Each one is removed when the real file arrives.",
      "settings": [("movies", "Movies (from Radarr)", "bool", True), ("shows", "New shows (from Sonarr)", "bool", True),
-                  ("movies_dir", "Movies folder", "text", "/placeholders/movies"),
-                  ("tv_dir", "Shows folder", "text", "/placeholders/tv"),
+                  ("movies_dir", "Movies placeholder folder", "text", "/placeholders/movies"),
+                  ("tv_dir", "Shows placeholder folder", "text", "/placeholders/tv"),
                   ("days_ahead", "Days ahead", "number", 90),
                   ("include_released", "Also titles already out but not downloaded yet", "bool", False),
                   ("trailers", "Use the real trailer when it can be downloaded (YouTube)", "bool", False)]},

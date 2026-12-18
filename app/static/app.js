@@ -1151,9 +1151,9 @@ async function poll() {
 function field(obj, key, lab, type = "text", hint) {
   let i;
   if (type === "bool") {
-    i = h("input", { type: "checkbox", checked: !!obj[key] });
-    i.onchange = () => { obj[key] = i.checked; markDirty(); };
-    i = h("span", {}, i);
+    const box = h("input", { type: "checkbox", checked: !!obj[key] });
+    box.onchange = () => { obj[key] = box.checked; markDirty(); };
+    i = h("span", {}, box);
   } else {
     i = h("input", { type: type === "secret" ? "password" : type, value: obj[key] ?? "", autocomplete: "off", spellcheck: "false" });
     i.addEventListener("input", () => { obj[key] = type === "number" ? Number(i.value) : i.value; markDirty(); });
