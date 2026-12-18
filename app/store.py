@@ -59,6 +59,7 @@ def default_config() -> dict:
         "timezone": os.environ.get("TZ", "UTC"),
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
         "webhooks": {"enabled": True, "token": ""},  # Sonarr/Radarr → Connect → Webhook; token made on first start
+        "api": {"key": ""},  # the public REST API's key (/api/v1); made on first start
         "overlays": default_overlays(),
         "collections": [],
         "setup_done": False,
@@ -105,6 +106,7 @@ def save_config(new: dict) -> dict:
                 section["api_key"] = old.get("api_key", "")
         if isinstance(new.get("webhooks"), dict):
             new["webhooks"]["token"] = cur["webhooks"].get("token", "")  # only "New address" changes it
+        new["api"] = {**(new.get("api") if isinstance(new.get("api"), dict) else {}), "key": cur["api"].get("key", "")}  # only "New key" changes it
         if cur.get("schedule", {}).get("armed") and isinstance(new.get("schedule"), dict):
             new["schedule"]["armed"] = True  # a stale copy from the editor can't switch this back off
         _add_coming_soon(new)
@@ -131,6 +133,8 @@ def public_config() -> dict:
     for section in _secrets(cfg):
         if section.get("api_key"):
             section["api_key"] = SECRET_MASK
+    if cfg["api"].get("key"):
+        cfg["api"]["key"] = SECRET_MASK  # shown on its own in Settings → API
     return cfg
 
 
