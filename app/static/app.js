@@ -398,7 +398,7 @@ function hugged(ls, v) {
 const sameSlot = (a, b) => (a.slot || "Main").trim().toLowerCase() === (b.slot || "Main").trim().toLowerCase();
 function stackFor() {
   const me = cur();
-  const all = [...S.cfg.overlays.filter((o) => o.id !== me.id && paired(o, me)), me];
+  const all = [...S.cfg.overlays.filter((o) => o.id !== me.id && o.enabled !== false && paired(o, me)), me];
   all.sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
   return all;
 }
@@ -1111,7 +1111,7 @@ function showWithRow(ov) {
   const item = (o) => {
     const box = h("input", { type: "checkbox", tabindex: "-1" });
     const tags = [h("span", { class: "slot" }, o.slot || "Main")];
-    if (!o.enabled) tags.push(h("span", { class: "tag" }, "Off"));
+    if (!o.enabled) tags.push(h("span", { class: "tag", title: "Switched off, so it isn't drawn or uploaded" }, "Off"));
     const row = h("div", { class: "stack-item", role: "checkbox", tabindex: "0" }, box, h("span", { class: "nm" }, o.name), ...tags);
     const show = () => { const on = paired(ov, o); box.checked = on; row.classList.toggle("on", on); row.setAttribute("aria-checked", String(on)); };
     const flip = () => {

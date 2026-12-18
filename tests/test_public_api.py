@@ -329,5 +329,8 @@ def test_overlay_preview_with_others(env, monkeypatch):
     assert c.get("/api/v1/overlays/alt").json()["show_with"] == ["req"]  # unknown ids are dropped
     c.get("/api/v1/overlays/req/preview?with=alt")
     assert len(drawn[-1]) == n_req + 1  # paired, so the same slot is fine
+    c.patch("/api/v1/overlays/alt", json={"enabled": False})
+    c.get("/api/v1/overlays/req/preview?with=alt")
+    assert len(drawn[-1]) == n_req  # switched off: never drawn
     c.get("/api/v1/overlays/base/preview?content_id=sample:movie&with=auto")
     assert len(drawn[-1]) == n_base

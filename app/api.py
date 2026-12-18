@@ -517,7 +517,7 @@ def preview_overlay(overlay_id: str,
                     content_id: str = Query("sample:series", description="A Silo title id, or sample:series / sample:movie"),
                     with_: str = Query("", alias="with", description="Other overlays to draw with it, to check how they line up: "
                                        "`auto` for the ones this title gets now, or overlay ids separated by commas. "
-                                       "Ones in the same slot as this overlay are left out, since only one of them shows on a poster, unless the two are set to show together (show_with). Empty: this overlay alone")):
+                                       "Ones in the same slot as this overlay are left out, since only one of them shows on a poster, unless the two are set to show together (show_with). Switched-off overlays are left out too. Empty: this overlay alone")):
     """Uses that title's real data when it's a Silo title, and sample values otherwise. Overlays higher in the list draw on top. Nothing is uploaded."""
     cfg = store.load_config()
     _, ov = _find_overlay(cfg, overlay_id)
@@ -533,7 +533,7 @@ def preview_overlay(overlay_id: str,
     unknown = want - {o["id"] for o in cfg["overlays"]}
     if unknown:
         raise HTTPException(404, f"No overlay with id {sorted(unknown)[0]}")
-    chosen = [o for o in cfg["overlays"] if o["id"] == overlay_id or (o["id"] in want and (_slot(o) != _slot(ov) or paired(o, ov)))]
+    chosen = [o for o in cfg["overlays"] if o["id"] == overlay_id or (o["id"] in want and o.get("enabled", True) and (_slot(o) != _slot(ov) or paired(o, ov)))]
     layers = engine.layers_for(chosen)
     return Response(render_to_jpeg(ui._clean_poster(content_id), layers, fields, quality=88), media_type="image/jpeg")
 
