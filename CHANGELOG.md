@@ -1,0 +1,42 @@
+# Changelog
+
+Every feature that is added, changed or removed is listed here, newest first, so the README
+and release notes can be updated from one place. Each pull request adds its line under
+**Unreleased**; a release moves those lines under its version number.
+
+## Unreleased
+
+### Added
+- Sonarr and Radarr webhooks: an import, upgrade, rename or delete updates only that show or
+  movie straight away, and takes down its coming-soon placeholder. Retries after 2, 10 and 30
+  minutes while Silo catches up. Settings → Webhooks has the addresses and recent events. (#8)
+- Every page has its own address (`/designer/<overlay>`, `/library/<id>`, `/activity`,
+  `/settings/<section>`, `/setup/<step>`), so refresh, Back/Forward and shared links work. (#9)
+- Coming-soon placeholders: monitored Radarr movies and Sonarr shows that aren't out yet get a
+  short placeholder video in a folder Silo scans, with a Coming soon poster, and are removed when
+  the real file arrives. Optional real trailers from YouTube. (#1)
+- Placeholders: a play is cleared on the next run (unwatched, no resume point), so they never sit
+  in Continue Watching. (#5)
+
+### Changed
+- Placeholders use a 2-second clip, so a play counts as watched rather than in progress. (#3)
+- Placeholders for movies use digital release dates only; cinema dates are an opt-in setting. (#4, #6)
+- The web app is served with `Cache-Control: no-cache`, so browsers pick up fixes after an update. (#7)
+
+### Fixed
+- Settings: edits made after pressing Save or Save and test are no longer lost. (#2)
+- Settings: tick boxes save again. (#4)
+
+## 1.0
+
+First release.
+
+- Poster overlay designer with live previews on your own Silo posters, rules built from Silo,
+  Sonarr, Radarr, Maintainerr, Tautulli, Tracearr and TMDB fields, and text templates.
+- Scheduled runs (daily time plus an optional re-check every N hours) that only re-upload posters
+  that changed, keep a clean backup of every original, and can restore them all.
+- Library view, Activity log, dry runs, overlay import and export with their images.
+- First-run setup wizard: connect Silo, pick and set up services, choose a schedule, then start
+  from starter templates or build an overlay from scratch on a real poster.
+- Starter overlays sized to read on a TV: big condensed text and shapes that hug their labels.
+- Optional login (`PLACARRD_USERNAME` / `PLACARRD_PASSWORD`). Default port 7272.
