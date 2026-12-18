@@ -5,3 +5,4 @@ requests==2.32.*
 pillow==11.*
 numpy==2.*
 cairocffi==1.7.*
+yt-dlp>=2025.1

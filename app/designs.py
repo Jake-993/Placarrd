@@ -74,9 +74,22 @@ def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=Non
             "match": match, "conditions": conds, "layers": layers, "sample": sample or {}}
 
 
+def coming_soon_overlays() -> list[dict]:
+    """For coming-soon placeholders. They go first so they win the bottom band."""
+    return [
+        ov("Coming soon", "Bottom", "both",
+           [C("placeholder.active", "true"), C("placeholder.release_in", "exists")],
+           band("Coming soon", "{placeholder.release_label} {placeholder.release_in|date}", AMBER)),
+        ov("On its way", "Bottom", "both",
+           [C("placeholder.active", "true"), C("placeholder.release_in", "missing")],
+           band("Coming soon", "On its way", AMBER)),
+    ]
+
+
 def default_overlays() -> list[dict]:
     """Order is priority: within a slot the first match wins."""
     return copy.deepcopy([
+        *coming_soon_overlays(),
         # ---- bottom band ------------------------------------------------------
         ov("Leaving soon", "Bottom", "both", [C("maintainerr.delete_in", "lte", 14)],
            band("Leaving {maintainerr.delete_in|when}", "Watch before {maintainerr.delete_in|date}", RED)),
