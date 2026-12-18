@@ -116,7 +116,7 @@ async function drawColNewMenu() {
   const m = $("#newColMenu");
   m.innerHTML = "";
   C.starters ||= await api("/api/collections/starters").catch(() => []);
-  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; cols().push(c); C.id = c.id; markDirty(); drawCollections(); syncUrl(true); m.classList.remove("open"); };
+  const add = (p) => { const c = newCollection(p); delete c.needs; delete c.about; delete c.label; cols().push(c); C.id = c.id; markDirty(); drawCollections(); syncUrl(true); m.classList.remove("open"); };
   m.append(h("button", { onclick: () => add({}) }, "Blank collection"));
   const groups = [["From your services", C.starters.filter((s) => s.kind === "rules")],
     ["Lists Silo keeps up to date", C.starters.filter((s) => s.kind === "list" && IMPORTED.includes(s.list.provider))],
@@ -126,7 +126,7 @@ async function drawColNewMenu() {
     for (const s of items) {
       const on = s.needs === "silo" || S.cfg.sources[s.needs]?.enabled;
       const src = S.meta.sources.find((x) => x.key === s.needs);
-      m.append(h("button", { title: s.about || "", onclick: () => add(s) }, h("span", {}, s.name),
+      m.append(h("button", { title: s.about || "", onclick: () => add(s) }, h("span", {}, s.label || s.name),
         !on && src ? h("span", { class: "why" }, `${src.name} is off`) : null));
     }
   }

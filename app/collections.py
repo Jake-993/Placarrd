@@ -172,7 +172,7 @@ def starters() -> list[dict]:
         read("A Trakt list", "trakt", "list", about="Any public Trakt list or watchlist.", limit=0),
         read("Trending on Simkl", "simkl", "week", about="Simkl's trending this week."),
         read("Recently requested", "seerr", "everyone", limit=30, about="Everyone's Seerr requests that have arrived, newest first."),
-        read("{user}'s requests", "seerr", "per_user", limit=0, hide_empty=True,
+        read("{user}'s requests", "seerr", "per_user", limit=0, label="Each person's requests",
              about="A collection for each person, holding what they asked for in Seerr."),
         read("IMDb Top 250", "silo", "top", provider="imdb", applies="movie", limit=0, about="The IMDb Top 250 movies you have, in rank order."),
         read("Popular on IMDb", "silo", "moviemeter", provider="imdb", applies="movie", about="IMDb's most popular movies right now."),
