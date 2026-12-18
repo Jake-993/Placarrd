@@ -1,0 +1,296 @@
+"""The public REST API (/api/v1): the key, every area it covers, and labels end to end."""
+import base64
+import io
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import api as public, engine, labels, main, store, webhooks  # noqa: E402
+from app.render import fill_template  # noqa: E402
+
+
+def jpeg():
+    b = io.BytesIO()
+    Image.new("RGB", (500, 750), (30, 40, 50)).save(b, "JPEG")
+    return b.getvalue()
+
+
+class FakeSilo:
+    def __init__(self, items):
+        self.items, self.uploads = items, {}
+
+    def list_items(self, kind, library_id=None, **kw):
+        return [i for i in self.items if i["_kind"] == kind]
+
+    def get_item(self, cid):
+        return next((i for i in self.items if i["content_id"] == cid), None)
+
+    def download(self, url):
+        return jpeg()
+
+    def download_poster(self, cid, url):
+        return jpeg()
+
+    def upload_poster(self, cid, data):
+        self.uploads[cid] = data
+
+    def ping(self):
+        return True
+
+
+REQ = {"id": "req", "name": "Requested", "enabled": True, "slot": "Top", "applies": "both", "match": "all",
+       "conditions": [{"field": "api.labels", "op": "contains", "value": "requested"}],
+       "layers": [{"id": "l1", "type": "text", "text": "{api.text}", "x": 0, "y": 0, "w": 1000, "h": 120}]}
+BASE = {"id": "base", "name": "Base", "enabled": True, "slot": "Main", "applies": "movie", "match": "all",
+        "conditions": [{"field": "silo.title", "op": "eq", "value": "Orchard"}],
+        "layers": [{"id": "l2", "type": "rect", "x": 0, "y": 0, "w": 100, "h": 100, "fill": "#ff0000"}]}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    monkeypatch.delenv("PLACARRD_API_KEY", raising=False)
+    monkeypatch.delenv("PLACARRD_PASSWORD", raising=False)
+    webhooks._jobs.clear()
+    webhooks.EVENTS.clear()
+    engine.LAST.update(indexes=None, full=False)
+    labels._cache.update(mtime=None, data={})
+    silo = FakeSilo([
+        {"content_id": "m1", "_kind": "movie", "title": "Saltmarsh", "year": 2024, "tmdb_id": 501, "poster_url": "/p/m1"},
+        {"content_id": "m2", "_kind": "movie", "title": "Orchard", "tmdb_id": 502, "poster_url": "/p/m2"},
+        {"content_id": "s1", "_kind": "series", "title": "Northline", "tvdb_id": 701, "poster_url": "/p/s1"},
+    ])
+    monkeypatch.setattr(engine, "silo_client", lambda cfg: silo)
+    cfg = store.load_config()
+    cfg["overlays"] = [REQ, BASE]
+    cfg["schedule"]["armed"] = True
+    cfg["silo"]["url"] = "http://silo"
+    store.save_config(cfg)
+    monkeypatch.setattr(main, "_cache", {})
+    c = TestClient(main.app)
+    c.headers["X-Api-Key"] = public.ensure_key()
+    return silo, c
+
+
+# ------------------------------------------------------------------ the key
+def test_key_is_needed_except_for_health_and_docs(env):
+    _, c = env
+    key = c.headers.pop("X-Api-Key")
+    assert c.get("/api/v1/health").json()["status"] == "ok"
+    assert c.get("/api/v1/openapi.json").status_code == 200
+    assert c.get("/api/docs").status_code == 200
+    assert c.get("/api/v1/status").status_code == 401
+    assert c.get("/api/v1/status", headers={"X-Api-Key": "wrong"}).status_code == 401
+    assert c.get("/api/v1/overlays", headers={"X-Api-Key": key}).status_code == 200
+    assert c.get("/api/v1/collections").status_code == 401
+    assert c.get("/api/v1/collections", headers={"X-Api-Key": key}).status_code == 200
+    assert c.get("/api/v1/overlays", headers={"Authorization": f"Bearer {key}"}).status_code == 200
+    assert c.get(f"/api/v1/overlays?apikey={key}").status_code == 200
+    assert len(key) == 32
+
+
+def test_rotate_and_ui_saves_keep_the_key(env):
+    _, c = env
+    old = c.headers["X-Api-Key"]
+    cfg = c.get("/api/config").json()
+    assert cfg["api"]["key"] == store.SECRET_MASK
+    assert c.put("/api/config", json=cfg).status_code == 200
+    assert public.ensure_key() == old
+    new = c.post("/api/v1/key/rotate").json()["key"]
+    assert new != old and c.get("/api/v1/status").status_code == 401
+    assert c.get("/api/v1/status", headers={"X-Api-Key": new}).status_code == 200
+    assert c.get("/api/apikey").json()["key"] == new
+
+
+def test_env_key(env, monkeypatch):
+    _, c = env
+    monkeypatch.setenv("PLACARRD_API_KEY", "from-env-key")
+    assert c.get("/api/v1/status").status_code == 401
+    c.headers["X-Api-Key"] = "from-env-key"
+    assert c.get("/api/v1/status").status_code == 200
+    assert c.post("/api/v1/key/rotate").status_code == 409
+
+
+def test_login_does_not_block_the_api(env, monkeypatch):
+    _, c = env
+    monkeypatch.setenv("PLACARRD_PASSWORD", "pw")
+    assert c.get("/api/config").status_code == 401
+    assert c.get("/api/v1/status").status_code == 200
+    c.headers.pop("X-Api-Key")
+    assert c.get("/api/v1/status").status_code == 401
+
+
+def test_openapi_documents_every_area(env):
+    _, c = env
+    spec = c.get("/api/v1/openapi.json").json()
+    tags = {t for p in spec["paths"].values() for op in p.values() for t in op.get("tags", [])}
+    assert {"System", "Overlays", "Library", "Labels", "Runs", "Settings", "Placeholders", "Webhooks", "Images", "Backup", "Collections"} <= tags
+    schemes = spec["components"]["securitySchemes"]
+    assert {"APIKeyHeader", "APIKeyQuery", "HTTPBearer"} <= set(schemes)
+    assert "security" not in spec["paths"]["/health"]["get"]
+    assert spec["paths"]["/status"]["get"]["security"]
+
+
+# ------------------------------------------------------------------ overlays
+def test_overlay_crud(env):
+    _, c = env
+    assert [o["id"] for o in c.get("/api/v1/overlays").json()] == ["req", "base"]
+    r = c.post("/api/v1/overlays?position=top", json={"name": "New", "layers": [{"type": "rect"}]})
+    assert r.status_code == 201
+    new = r.json()
+    assert new["layers"][0]["id"] and c.get("/api/v1/overlays").json()[0]["id"] == new["id"]
+    assert c.post("/api/v1/overlays", json={"id": "req", "name": "Dup"}).status_code == 409
+    assert c.patch(f"/api/v1/overlays/{new['id']}", json={"enabled": False}).json()["enabled"] is False
+    assert [o["id"] for o in c.get("/api/v1/overlays?enabled=false").json()] == [new["id"]]
+    assert c.put(f"/api/v1/overlays/{new['id']}", json={"name": "Swapped", "layers": []}).json()["name"] == "Swapped"
+    assert [o["id"] for o in c.put("/api/v1/overlays/order", json={"ids": ["base"]}).json()] == ["base", new["id"], "req"]
+    assert c.put("/api/v1/overlays/order", json={"ids": ["nope"]}).status_code == 404
+    assert c.delete(f"/api/v1/overlays/{new['id']}").status_code == 204
+    assert c.get(f"/api/v1/overlays/{new['id']}").status_code == 404
+    c.delete("/api/v1/overlays/base")
+    assert c.delete("/api/v1/overlays/req").status_code == 409
+
+
+def test_overlay_export_import_and_preview(env):
+    _, c = env
+    exp = c.get("/api/v1/overlays/export?ids=base").json()
+    got = c.post("/api/v1/overlays/import", json=exp).json()
+    assert len(got) == 1 and got[0]["id"] != "base"
+    assert len(c.get("/api/v1/overlays").json()) == 3
+    assert c.post("/api/v1/overlays/import?mode=replace", json=exp).status_code == 201
+    assert len(c.get("/api/v1/overlays").json()) == 1
+    assert c.post("/api/v1/overlays/import", json={"nope": 1}).status_code == 400
+    oid = c.get("/api/v1/overlays").json()[0]["id"]
+    r = c.get(f"/api/v1/overlays/{oid}/preview?content_id=m2")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert len(c.get("/api/v1/overlays/presets").json()) > 3
+
+
+# ------------------------------------------------------------------ library and labels
+def test_library(env):
+    _, c = env
+    page = c.get("/api/v1/library").json()
+    assert page["total"] == 3 and page["items"][0]["fields"] is None
+    assert [t["content_id"] for t in c.get("/api/v1/library?kind=movie&has_overlay=true").json()["items"]] == ["m2"]
+    assert [t["content_id"] for t in c.get("/api/v1/library?tmdb_id=501").json()["items"]] == ["m1"]
+    assert c.get("/api/v1/library?q=north&limit=1").json()["items"][0]["title"] == "Northline"
+    one = c.get("/api/v1/library/m2").json()
+    assert one["overlays"] == ["base"] and one["fields"]["silo.title"] == "Orchard" and one["ids"] == {"tmdb_id": "502"}
+    assert c.get("/api/v1/library/nope").status_code == 404
+    assert c.get("/api/v1/library/m2/preview").headers["content-type"] == "image/jpeg"
+    assert c.get("/api/v1/library/m2/poster?w=100").status_code == 200
+
+
+def test_label_by_tmdb_id_draws_its_overlay(env):
+    silo, c = env
+    r = c.put("/api/v1/titles/movie/tmdb/501/labels/requested", json={"text": "Requested by Sam", "expires_in_days": 7})
+    assert r.status_code == 200, r.text
+    assert r.json()["label"]["text"] == "Requested by Sam" and r.json()["refresh"] == "Queued"
+    t = c.get("/api/v1/library/m1").json()
+    assert t["labels"][0]["name"] == "requested" and t["overlays"] == ["req"]
+    assert t["fields"]["api.text"] == "Requested by Sam" and t["fields"]["api.expires_in"] == 6
+    assert fill_template("{api.text.requested}", t["fields"]) == "Requested by Sam"
+    webhooks.process_due(time.time() + 1)
+    assert "m1" in silo.uploads
+    assert [e["app"] for e in c.get("/api/v1/webhooks").json()["events"]] == ["api"]
+    assert c.get("/api/v1/library?label=requested").json()["total"] == 1
+    assert c.get("/api/v1/labels").json()[0]["target"] == "movie:tmdb_id:501"
+    assert c.delete("/api/v1/titles/movie/tmdb/501/labels/requested").json()["removed"] == 1
+    assert c.get("/api/v1/library/m1").json()["overlays"] == []
+
+
+def test_label_by_silo_id_and_expiry(env, monkeypatch):
+    _, c = env
+    assert c.put("/api/v1/library/s1/labels/leaving", json={"text": "Leaving Friday"}).json()["refresh"] == "Queued"
+    assert c.put("/api/v1/library/s1/labels/Bad-Name", json={}).status_code == 422
+    c.put("/api/v1/library/s1/labels/soon", json={"expires_in_days": 1}, params={"refresh": "false"})
+    assert {l["name"] for l in c.get("/api/v1/library/s1").json()["labels"]} == {"leaving", "soon"}
+    monkeypatch.setattr(labels, "_now", lambda: time.time() + 2 * 86400)
+    assert [l["name"] for l in c.get("/api/v1/labels").json()] == ["leaving"]
+    assert c.delete("/api/v1/library/s1/labels").json()["removed"] == 1
+
+
+def test_refresh_needs_an_applied_install(env):
+    _, c = env
+    cfg = store.load_config()
+    cfg["schedule"]["armed"] = False
+    store._write("config.json", cfg)
+    assert c.post("/api/v1/library/m1/refresh").status_code == 409
+    r = c.put("/api/v1/titles/movie/tmdb/501/labels/x", json={}).json()
+    assert r["label"] and r["refresh"].startswith("Not refreshed")
+    assert c.post("/api/v1/titles/refresh", json={"kind": "movie"}).status_code == 422
+
+
+# ------------------------------------------------------------------ runs, settings, the rest
+def test_runs(env):
+    silo, c = env
+    r = c.post("/api/v1/runs", json={"dry": False})
+    assert r.status_code == 202
+    cur = c.get("/api/v1/runs/current?log=true&results=true").json()
+    assert cur["running"] is False and cur["summary"]["applied"] == 1 and cur["log"] and cur["results"]
+    assert set(silo.uploads) == {"m2"}
+    st = c.get("/api/v1/status").json()
+    assert st["posters_with_overlays"] == 1 and st["run"]["finished_at"]
+
+
+def test_settings(env):
+    _, c = env
+    s = c.get("/api/v1/settings").json()
+    assert "overlays" not in s and "api" not in s and "token" not in s["webhooks"]
+    r = c.patch("/api/v1/settings", json={"schedule": {"time": "03:15", "armed": False},
+                                          "sources": {"tmdb": {"enabled": True, "api_key": "abc"}}})
+    assert r.status_code == 200
+    assert r.json()["schedule"]["time"] == "03:15" and r.json()["sources"]["tmdb"]["api_key"] == store.SECRET_MASK
+    cfg = store.load_config()
+    assert cfg["schedule"]["armed"] is True and cfg["sources"]["tmdb"]["api_key"] == "abc"
+    c.patch("/api/v1/settings", json={"sources": {"tmdb": {"api_key": store.SECRET_MASK}}})
+    assert store.load_config()["sources"]["tmdb"]["api_key"] == "abc"
+    assert c.patch("/api/v1/settings", json={"overlays": []}).status_code == 400
+    assert c.patch("/api/v1/settings", json={"sources": {"nope": {}}}).status_code == 400
+    assert {s["key"] for s in c.get("/api/v1/services").json()} >= {"sonarr", "radarr", "tmdb"}
+
+
+def test_system_and_misc(env):
+    _, c = env
+    assert c.get("/api/v1/connections").json()["silo"]["ok"] is True
+    assert c.post("/api/v1/connections/nope/test").status_code == 404
+    assert any(f["key"] == "api.labels" for f in c.get("/api/v1/meta").json()["fields"])
+    assert c.get("/api/v1/placeholders").json() == []
+    old = c.get("/api/v1/webhooks").json()["sonarr_path"]
+    assert c.post("/api/v1/webhooks/token").json()["sonarr_path"] != old
+
+
+def test_images(env):
+    _, c = env
+    b = io.BytesIO()
+    Image.new("RGBA", (20, 10)).save(b, "PNG")
+    r = c.post("/api/v1/images", files={"file": ("logo.png", b.getvalue(), "image/png")})
+    assert r.status_code == 201 and r.json()["name"] == "logo.png"
+    assert c.get("/api/v1/images").json() == ["logo.png"]
+    assert c.get("/api/v1/images/logo.png").headers["content-type"] == "image/png"
+    assert c.delete("/api/v1/images/logo.png").status_code == 204
+    assert c.get("/api/v1/images/logo.png").status_code == 404
+
+
+def test_backup_round_trip(env):
+    _, c = env
+    c.put("/api/v1/titles/movie/tmdb/501/labels/requested", json={"text": "Hi"}, params={"refresh": "false"})
+    b = io.BytesIO()
+    Image.new("RGBA", (20, 10)).save(b, "PNG")
+    c.post("/api/v1/images", files={"file": ("logo.png", b.getvalue(), "image/png")})
+    key = c.headers["X-Api-Key"]
+    bk = c.get("/api/v1/backup").json()
+    assert bk["placarrd_backup"] == 1 and "api" not in bk["config"] and "logo.png" in bk["images"]
+    assert key not in str(bk)
+    c.delete("/api/v1/overlays/base")
+    c.delete("/api/v1/titles/movie/tmdb/501/labels/requested")
+    r = c.post("/api/v1/backup", json=bk)
+    assert r.status_code == 200 and r.json() == {"ok": True, "overlays": 2, "images": 1, "labels": 1}
+    assert public.ensure_key() == key
+    assert c.post("/api/v1/backup", json={"config": {}}).status_code == 400
+    assert base64.b64decode(bk["images"]["logo.png"])[:4] == b"\x89PNG"
