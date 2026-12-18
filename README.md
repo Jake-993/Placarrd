@@ -50,7 +50,7 @@ The designer previews your real library titles using their real data. It tells y
 
 ## Coming soon placeholders
 
-Silo only shows what's on disk, so Placarrd can put a title there before it's out. On each run it looks for **monitored Radarr movies and Sonarr shows with nothing downloaded** that come out within the next 90 days (you can change this). For each one it writes a 10-second "Coming soon" clip into a placeholder folder:
+Silo only shows what's on disk, so Placarrd can put a title there before it's out. On each run it looks for **monitored Radarr movies and Sonarr shows with nothing downloaded** that come out within the next 90 days (you can change this). For each one it writes a 2-second "Coming soon" clip (short so it plays to the end instead of landing in Continue Watching) into a placeholder folder:
 
 ```
 /placeholders/movies/Title (2027) {tmdb-123}/Title (2027) {tmdb-123} {edition-Coming Soon}.mp4
@@ -64,7 +64,7 @@ When Radarr or Sonarr has the real file, the placeholder folder is deleted and S
 To set it up:
 
 1. Add two folders to Placarrd's container, for example `/mnt/media/placeholders/movies:/placeholders/movies` and `/mnt/media/placeholders/tv:/placeholders/tv`.
-2. Mount the same folders into Silo and add them as extra folders of your Movies and Shows libraries. Don't add them to Radarr or Sonarr.
+2. Mount the same folders into Silo and add them as their own library (for example "Coming Soon"). Don't add them to Radarr or Sonarr. A separate library keeps the placeholder and the real title apart, so playing a placeholder never marks the real movie as watched.
 3. Turn on **Coming soon placeholders** in Settings (or in the setup wizard) and press **Save and test**.
 
 Optional: **Use the real trailer** swaps the stock clip for the title's trailer from YouTube (Radarr's trailer for movies, TMDB's for shows, which needs TMDB set up). It tries three a run and falls back to the stock clip if YouTube refuses.

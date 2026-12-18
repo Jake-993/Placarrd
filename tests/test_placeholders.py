@@ -216,3 +216,18 @@ def test_test_button(env, tmp_path):
 def test_names_are_safe():
     assert ph.clean_name('A/B: "C"? {x}') == "AB C x"
     assert ph.clean_name("..") == "Untitled"
+
+
+def test_old_stock_clips_are_updated_but_trailers_kept(env, monkeypatch):
+    cfg, movies, tv, _, _ = env
+    ph.sync(cfg)
+    vid = movies / "Soon Part 2 (2027) {tmdb-11}" / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4"
+    vid.write_bytes(b"old ten second clip")
+    ph.sync(cfg)
+    assert vid.read_bytes() == ph.CLIP.read_bytes()
+    st = ph.load_state()
+    st["movie:11"]["trailer_state"] = {"state": "done", "tried": 0}
+    ph.save_state(st)
+    vid.write_bytes(b"a real trailer")
+    ph.sync(cfg)
+    assert vid.read_bytes() == b"a real trailer"
