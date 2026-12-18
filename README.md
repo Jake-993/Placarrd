@@ -47,7 +47,7 @@ Back {sonarr.premiere_in|month}                              → BACK MARCH 2027
 
 Formatters: `when`, `date`, `date_long`, `month`, `weekday`, `plural:one:many`, `ordinal`, `default:text`, `join:sep`.
 
-The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it shows the other overlays that would stack with it. **Final render** shows the exact image that will be uploaded.
+The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it shows the other overlays that would stack with it. To line up an overlay against others, open **With other overlays** above the poster and tick any overlays from other slots, even ones this title wouldn't get. The choice only changes the preview, and Placarrd remembers it per overlay in your browser. **Final render** shows the exact image that will be uploaded.
 
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
 

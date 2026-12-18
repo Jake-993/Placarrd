@@ -73,7 +73,10 @@
         </label>
         <span class="match" id="matchNote"></span>
         <div class="spacer"></div>
-        <label class="check" title="Also draw the overlays from other slots that this title gets"><input type="checkbox" id="stackChk" checked> Show stacked</label>
+        <div class="stackpick" id="stackPick">
+          <button class="stack-btn" id="stackBtn" type="button" title="Draw other overlays on this poster too, to line them up"></button>
+          <div class="stack-pop" id="stackPop" role="dialog" aria-label="Other overlays to show"></div>
+        </div>
         <div class="seg" id="modeSeg">
           <button data-mode="edit" class="on">Edit</button>
           <button data-mode="exact" title="Rendered by the server, exactly as it will be uploaded">Final render</button>

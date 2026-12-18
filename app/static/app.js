@@ -41,7 +41,7 @@ function toast(msg, bad = false) {
 /* ------------------------------------------------------------------ state */
 const S = {
   cfg: null, meta: null, ovId: null, sel: null,
-  source: "sample:series", mode: "edit", stacked: true, side: "rules", view: "designer", setSec: null,
+  source: "sample:series", mode: "edit", stackWith: loadStackWith(), side: "rules", view: "designer", setSec: null,
   undo: [], dirty: false, library: null, libErrors: {}, libSel: null, override: {},
 };
 const cur = () => S.cfg.overlays.find((o) => o.id === S.ovId) || S.cfg.overlays[0];
@@ -297,14 +297,83 @@ function hugged(ls, v) {
     return { ...raw, x, w };
   }).map((l) => (box[l.id] && l.type === "text" ? { ...l, ...box[l.id] } : l));
 }
-/* the overlays drawn together for this preview, bottom first */
-function stackFor(f) {
+/* the overlays drawn together for this preview, bottom first.
+   Per overlay: null = what this title gets (auto), or a list of overlay ids picked by hand. */
+function loadStackWith() {
+  try { const v = JSON.parse(localStorage.getItem("placarrd.stackWith") || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; }
+}
+function saveStackWith() {
+  try { localStorage.setItem("placarrd.stackWith", JSON.stringify(S.stackWith)); } catch { /* private mode */ }
+}
+const sameSlot = (a, b) => (a.slot || "Main").trim().toLowerCase() === (b.slot || "Main").trim().toLowerCase();
+function autoStack(f) {
   const me = cur();
-  if (!S.stacked) return [me];
-  const chosen = choose(f, previewKind()).filter((o) => o.id !== me.id && (o.slot || "").toLowerCase() !== (me.slot || "").toLowerCase());
-  const all = [...chosen, me];
+  return choose(f, previewKind()).filter((o) => o.id !== me.id && !sameSlot(o, me));
+}
+function stackPicked() {
+  const p = S.stackWith[cur().id];
+  return Array.isArray(p) ? p : null;
+}
+function stackOthers(f) {
+  const me = cur(), p = stackPicked();
+  if (!p) return autoStack(f);
+  return S.cfg.overlays.filter((o) => p.includes(o.id) && o.id !== me.id && !sameSlot(o, me));
+}
+function stackFor(f) {
+  const all = [...stackOthers(f), cur()];
   all.sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
   return all;
+}
+function setStack(ids) {
+  if (ids === null) delete S.stackWith[cur().id];
+  else S.stackWith[cur().id] = ids;
+  saveStackWith();
+  drawStackPick();
+  drawCanvas();
+}
+function openStack(open) {
+  $("#stackPick").classList.toggle("open", open);
+  if (open) drawStackPick();
+}
+function drawStackPick() {
+  const btn = $("#stackBtn"), pop = $("#stackPop");
+  if (!btn) return;
+  const me = cur(), f = previewFields(), p = stackPicked();
+  const others = stackOthers(f), auto = new Set(autoStack(f).map((o) => o.id)), on = new Set(others.map((o) => o.id));
+  const n = others.length;
+  btn.replaceChildren(h("span", {}, "With other overlays"),
+    h("span", { class: "s" }, p ? (n ? `${n} picked` : "None") : `Auto${n ? ` (${n})` : ""}`));
+  btn.classList.toggle("on", n > 0);
+  if (!$("#stackPick").classList.contains("open")) return;
+  const list = S.cfg.overlays.filter((o) => o.id !== me.id);
+  const pick = (o) => {
+    const ids = new Set(p || others.map((x) => x.id));
+    ids.has(o.id) ? ids.delete(o.id) : ids.add(o.id);
+    // anything from the same slot as the new one gives way, as it would on Silo
+    if (ids.has(o.id)) for (const x of list) if (x.id !== o.id && ids.has(x.id) && sameSlot(x, o)) ids.delete(x.id);
+    setStack(S.cfg.overlays.filter((x) => ids.has(x.id)).map((x) => x.id));
+  };
+  // the same slot as this overlay never shows with it, so those aren't offered
+  const free = list.filter((o) => !sameSlot(o, me)), clash = list.length - free.length;
+  const rows = free.map((o) => {
+    const tags = [h("span", { class: "slot" }, o.slot || "Main")];
+    if (auto.has(o.id)) tags.push(h("span", { class: "tag gets" }, "This title gets it"));
+    if (!o.enabled) tags.push(h("span", { class: "tag" }, "Off"));
+    const box = h("input", { type: "checkbox", tabindex: "-1" });
+    box.checked = on.has(o.id);
+    return h("div", { class: "stack-item" + (on.has(o.id) ? " on" : ""), role: "checkbox", tabindex: "0", "aria-checked": String(on.has(o.id)),
+      onclick: () => pick(o), onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); pick(o); } } },
+    box, h("span", { class: "nm" }, o.name), ...tags);
+  });
+  const seg = h("div", { class: "seg stack-seg" },
+    h("button", { type: "button", class: p ? "" : "on", onclick: () => setStack(null) }, "What this title gets"),
+    h("button", { type: "button", class: p && !p.length ? "on" : "", onclick: () => setStack([]) }, "None"));
+  pop.replaceChildren(
+    h("div", { class: "stack-head" }, h("b", {}, "Show with " + me.name), seg),
+    free.length ? h("div", { class: "stack-list" }, ...rows)
+      : h("p", { class: "stack-empty" }, list.length ? "Every other overlay is in the same slot as this one." : "There are no other overlays yet."),
+    clash ? h("p", { class: "stack-note" }, `${clash} in the ${me.slot || "Main"} slot ${clash === 1 ? "isn't" : "aren't"} listed: only one overlay per slot shows on a poster.`) : null,
+    h("p", { class: "stack-foot" }, "Tick any overlay to line this one up against it, even if this poster wouldn't get it. Overlays higher in the list draw on top. This only changes the preview."));
 }
 function drawCanvas() {
   const v = previewFields();
@@ -313,6 +382,7 @@ function drawCanvas() {
   $("#svg").innerHTML = `<defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}`;
   drawUI();
   drawMatch();
+  drawStackPick();
   if (S.mode === "exact") queueExact();
 }
 
@@ -2102,7 +2172,9 @@ async function init() {
   $("#saveBtn").onclick = save;
   $("#source").onchange = (e) => { S.pickedSource = true; setSource(e.target.value); };
   initPicker();
-  $("#stackChk").onchange = (e) => { S.stacked = e.target.checked; drawCanvas(); };
+  $("#stackBtn").onclick = (e) => { e.stopPropagation(); openStack(!$("#stackPick").classList.contains("open")); };
+  $("#stackPop").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => openStack(false));
   $("#poster").addEventListener("pointerdown", onPointerDown);
   $("#svg").addEventListener("pointermove", (e) => { const p = toCanvas(e); $("#cursorPos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`; });
   $$("#modeSeg button").forEach((b) => (b.onclick = () => {
@@ -2140,6 +2212,7 @@ async function init() {
   document.addEventListener("keydown", (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
     if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); return; }
+    if (e.key === "Escape" && $("#stackPick").classList.contains("open")) { openStack(false); return; }
     if (typing || !$("#view-designer").classList.contains("on")) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(); return; }
     const l = selLayer();
