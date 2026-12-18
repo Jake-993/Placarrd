@@ -257,6 +257,19 @@ def on_silo():
              "key": by_sid.get(str(c.get("id")))} for c in everything]
 
 
+@router.get("/art", summary="Poster for a title that isn't on Silo yet",
+            description="The real poster for a list title you don't have, from TMDB (when a TMDB key is set) or "
+                        "Radarr/Sonarr's lookup, cached in /data/art. 204 (no content) when neither has one.",
+            response_class=Response, responses={200: {"content": {"image/jpeg": {}}}, 204: {"description": "No poster found"}})
+def missing_art(kind: str = "movie", tmdb: str = "", tvdb: str = "", imdb: str = "", title: str = "", year: int | None = None):
+    from . import art
+    ids = {k: v for k, v in (("tmdb_id", tmdb), ("tvdb_id", tvdb), ("imdb_id", imdb)) if v}
+    got = art.poster(store.load_config(), "movie" if kind == "movie" else "series", ids, title, year)
+    if not got:  # not an error: the preview shows a plain card instead
+        return Response(status_code=204, headers={"Cache-Control": "max-age=3600"})
+    return Response(got, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
 @router.get("/{cid}", summary="One collection")
 def get_collection(cid: str):
     for c in list_collections():
@@ -397,3 +410,4 @@ def unblock(bid: str):
         raise HTTPException(404, "Not on the blocklist")
     _main()._mark_stale()
     return {"ok": True}
+
