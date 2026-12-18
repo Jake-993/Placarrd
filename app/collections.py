@@ -83,6 +83,7 @@ def normalise(col: dict) -> dict:
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
     c["missing"] = missing_titles.defaults(c.get("missing"))
     c["languages"] = sorted({x for x in (languages.code(v) for v in c.get("languages") or []) if x})
+    c["languages_mode"] = "not" if c.get("languages_mode") == "not" else "only"
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
         c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
     return c
@@ -187,7 +188,7 @@ def starters() -> list[dict]:
 # ---------------------------------------------------------------- picking titles
 def lang_ok(col: dict, lang) -> bool:
     """Whether a title's original language passes the collection's filter. Unknown passes."""
-    return not col["languages"] or not lang or lang in col["languages"]
+    return languages.allowed(col, lang)
 
 
 def fnv(text: str) -> int:
