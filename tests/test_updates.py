@@ -84,6 +84,13 @@ def test_main_build_behind(gh):
     assert r["main"]["changes"][0]["message"] == "Change 2"  # newest first, first line only
 
 
+def test_changes_list_pull_requests():
+    c = lambda sha, msg: {"sha": sha * 40, "commit": {"message": msg, "committer": {"date": ""}}}
+    rows = updates._changes([c("a", "Add a thing"), c("b", "Merge remote-tracking branch 'origin/main' into x"),
+                             c("c", "Merge pull request #12 from someone/branch\n\nRedesign settings"), c("d", "Fix a typo")])
+    assert rows == [{"sha": "c" * 7, "pr": 12, "message": "Redesign settings", "date": ""}]
+
+
 def test_main_build_current(gh):
     gh({"/compare/abc123...main": (200, {"ahead_by": 0, "status": "identical", "commits": []}), "/releases/latest": (200, REL)},
        channel="main", commit="abc123")
