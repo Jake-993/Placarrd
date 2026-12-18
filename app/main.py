@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import engine, placeholders, store, webhooks
+from . import collections, engine, placeholders, store, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -100,6 +100,17 @@ def _validate(cfg) -> dict:
         ov["layers"] = [l for l in ov["layers"] if isinstance(l, dict)]
         if not isinstance(ov.get("sample"), dict):
             ov["sample"] = {}
+    cols = cfg.get("collections", [])
+    if not isinstance(cols, list):
+        raise HTTPException(400, "“collections” must be a list")
+    ids = set()
+    for i, c in enumerate(cols):
+        if not isinstance(c, dict) or not c.get("id") or not isinstance(c.get("id"), str):
+            raise HTTPException(400, f"Collection {i + 1} is incomplete")
+        if c["id"] in ids:
+            raise HTTPException(400, f"Collection {i + 1} has a duplicate id")
+        ids.add(c["id"])
+    cfg["collections"] = [collections.normalise(c) for c in cols]
     for key in ("silo", "sources", "schedule", "webhooks"):
         if key in cfg and not isinstance(cfg[key], dict):
             raise HTTPException(400, f"“{key}” must be an object")
@@ -455,6 +466,54 @@ def webhook_status():
 @app.post("/api/webhooks/token")
 def webhook_new_token():
     return {"token": webhooks.new_token()}
+
+
+# ---------------------------------------------------------------- collections
+@app.get("/api/collections/starters")
+def collection_starters():
+    return collections.starters()
+
+
+@app.get("/api/collections/status")
+def collection_status():
+    return collections.load_state()
+
+
+@app.get("/api/silo/libraries")
+def silo_libraries():
+    cfg = store.load_config()
+    if not cfg["silo"].get("url"):
+        raise HTTPException(502, "Silo isn't set up yet")
+    hit = _cache.get("libraries")
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    try:
+        libs = engine.silo_client(cfg).libraries()
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't read Silo's libraries: {engine.short_error(e)}")
+    _cache["libraries"] = (time.time(), libs)
+    return libs
+
+
+class PreviewReq(BaseModel):
+    collection: dict
+
+
+@app.post("/api/collections/preview")
+def collection_preview(req: PreviewReq):
+    rows = _plan()
+    got = collections.pick(req.collection, rows)
+    return {"count": len(got), "items": [{"content_id": r["content_id"], "title": r["title"], "year": r["year"],
+                                          "kind": r["kind"]} for r in got[:200]]}
+
+
+@app.post("/api/collections/sync")
+def collection_sync(req: RunReq, bg: BackgroundTasks):
+    if engine.RUN["running"]:
+        raise HTTPException(409, "already running")
+    _cache.pop("plan", None)
+    bg.add_task(engine.run_collections, req.dry)
+    return {"ok": True}
 
 
 @app.get("/api/run")
