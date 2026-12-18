@@ -1789,7 +1789,10 @@ function currentPath() {
     return `/library${S.libSel ? "/" + enc(S.libSel) : ""}${q.toString() ? "?" + q : ""}`;
   }
   if (v === "settings") return `/settings${S.setSec ? "/" + enc(S.setSec) : ""}`;
-  if (v === "collections") { const c = curCol(); return `/collections${c ? "/" + enc(colSlug(c)) : ""}`; }
+  if (v === "collections") {
+    if (C.tab === "rows") return `/collections/rows/${enc(C.rowsScope || "home")}`;
+    const c = curCol(); return `/collections${c ? "/" + enc(colSlug(c)) : ""}`;
+  }
   return "/" + v;
 }
 /* push: a new history entry (a page, overlay, title or wizard step); otherwise the address is corrected in place */
@@ -1824,8 +1827,12 @@ async function applyRoute() {
       if (!S.libSel) $("#libPreview").replaceChildren(h("div", { class: "empty-note" }, "Pick a row to preview its poster."));
       show("library");
     } else if (view === "collections") {
-      const c = a && findCol(a);
-      if (c) C.id = c.id;
+      if (a === "rows") { C.tab = "rows"; C.rowsScope = b || "home"; }
+      else {
+        C.tab = "edit";
+        const c = a && findCol(a);
+        if (c) C.id = c.id;
+      }
       show("collections");
     } else if (view === "activity") show("activity");
     else if (view === "settings") { S.setSec = a || null; show("settings"); }
