@@ -73,7 +73,7 @@ services:
     restart: unless-stopped
 ```
 
-Save this as `docker-compose.yml` (or paste it into a Portainer stack) and run `docker compose up -d`. A fuller example with every optional setting is in [`docker-compose.yml`](docker-compose.yml). Then open `http://<host>:7272`. A setup wizard walks you through connecting Silo, then asks which of the other services you use and sets each one up in turn. Every service is optional, and you can skip the wizard and use **Settings** instead. You can run it again from Settings later.
+Save this as `docker-compose.yml` (or paste it into a Portainer stack) and run `docker compose up -d`. A fuller example with every optional setting is in [`docker-compose.yml`](docker-compose.yml). Then open `http://<host>:7272`. A setup wizard walks you through connecting Silo, then asks which of the other services you use and sets each one up in turn. Then it helps you make your first overlay, either by picking templates (previewed on posters from your own library) or by building one step by step. Every service is optional, and you can skip the wizard and use **Settings** instead. You can run it again from Settings later.
 
 What each setting needs:
 
@@ -127,7 +127,7 @@ pip install pytest httpx
 pytest tests/                 # 130 tests: templating, rules, every source parser, runs with injected failures, API, rendering edge cases
 python tests/parity.py        # the editor's JS and the server's Python agree on ~950 template and rule cases
 python tests/browser_check.py # drives every editor control in Chrome (needs the app + mock servers running, and Playwright)
-python tests/wizard_check.py  # walks the first-run setup wizard (start the app with an empty data folder)
+python tests/wizard_check.py scratch  # walks the setup wizard and designs a first overlay (start with an empty data folder)
 MOCK_SCALE=3000 python tests/mock_servers.py 9100   # load test: 6,000+ titles
 ```
 

@@ -60,6 +60,7 @@ def default_config() -> dict:
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
         "overlays": default_overlays(),
         "setup_done": False,
+        "overlays_chosen": False,  # set once the wizard's overlay step is done (or skipped)
         "palette": ["#E3A33C", "#C9432C", "#3E9C94", "#7A5CC2", "#F2EDE4", "#111111", "#2A2826"],
     }
 

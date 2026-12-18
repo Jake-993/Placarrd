@@ -60,7 +60,14 @@
       <div class="stage-bar">
         <label class="field inline">
           <span>Poster</span>
-          <select id="source"></select>
+          <div class="picker" id="picker">
+            <button class="picker-btn" id="pickerBtn" type="button"></button>
+            <div class="picker-pop" id="pickerPop">
+              <input type="search" id="pickerQ" placeholder="Search titles" autocomplete="off" spellcheck="false">
+              <div class="picker-list" id="pickerList"></div>
+            </div>
+            <select id="source" hidden></select>
+          </div>
         </label>
         <span class="match" id="matchNote"></span>
         <div class="spacer"></div>
