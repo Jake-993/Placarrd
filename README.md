@@ -139,9 +139,7 @@ Within v1, endpoints and fields are only ever added, never renamed or removed.
 
 ## Collections
 
-Placarrd can also keep **server collections** on Silo up to date. Open **Collections**, pick one from **New** or start blank, and press **Sync to Silo** (they also sync on every scheduled run).
-
-The editor walks through it as numbered questions, and each answer decides what comes next: where the titles come from, which of them go in, what happens to titles you don't have (for lists), the order and how many, where it shows on Silo, when it shows, and its poster.
+Placarrd can also keep **server collections** on Silo up to date. Open **Collections** and press **+ New collection**: a short wizard asks one question at a time, starting with what kind of collection it is, and each answer decides the next question. When it's created, the edit screen shows every setting as numbered steps in the same order (where the titles come from, which of them go in, what happens to titles you don't have, the order and limit, where it shows on Silo, when it shows, and its poster). Press **Sync to Silo** to send it now; collections also sync on every scheduled run.
 
 ![Collections](screens/collections.png)
 
@@ -164,15 +162,15 @@ There are two kinds:
 
   **Blocklist.** Hover a title in any collection's preview and press **Block** to keep it out of that collection or out of every collection. The **Blocklist** tab lists everything blocked, where you can let titles back in or change their reach.
 
-  **Titles you don't have.** A list collection either leaves out titles that aren't on Silo or puts them in as placeholders (see Missing titles), and they count toward the number you keep. The preview shows exactly what will be in the collection, and puts anything cut by the limit under "Not making this collection".
+  **Titles you don't have.** A list collection either leaves out titles that aren't on Silo, puts them in as placeholders, or adds them to Radarr and Sonarr (see Missing titles). Placeholders count toward the title limit. Previews show the real poster of each title you don't have (from TMDB when a TMDB key is set, otherwise Radarr or Sonarr), with the placeholder label as a badge. The preview shows exactly what will be in the collection, and puts anything cut by the limit under "Not making this collection".
 
   **Same name on Silo.** Placarrd marks its own collections and only changes those. If Silo already has a collection with the same name, the editor asks once whether to use it or rename yours, and scheduled syncs never wait on that choice.
 
   **Poster.** Each collection gets a generated Placarrd poster with its name on it, in a colour picked from the name (it changes when you rename the collection). Choose **Your own** to upload an image (JPEG, PNG or WebP, cropped to 2:3), or **Silo's** to keep Silo's own poster. Posters go to Silo at the next sync, and only when they change.
 
-  **Missing titles.** For a list Placarrd reads, you can also:
-  - **Add a placeholder for each title that isn't on Silo.** It sits in the collection in the list's order, tagged with a label you choose (*Not in library*, *Request needed* or your own). The **Not in library** overlay shows that label on its poster (the value *Why it's a placeholder* in any overlay). Placeholders use the folders from Settings → Coming soon (you can switch its own movies and shows off), and go when the real title arrives or leaves the list.
-  - **Add them to Radarr and Sonarr**, optionally searching straight away, with a quality profile and root folder of your choice and at most a set number per run. Titles Radarr or Sonarr already have are left alone, and each is only added once. With placeholders on too, a title that's already out (digital release passed for movies, first episode aired for shows) and gets added and searched for skips its placeholder, since it should download soon. If it still isn't on Silo 6 hours later, it gets one.
+  **Missing titles.** For a list Placarrd reads, titles that aren't on Silo can be left out, or:
+  - **Shown as placeholders.** Each one sits in the collection in the list's order, tagged with a label you choose (*Not in library*, *Request needed* or your own). The **Not in library** overlay shows that label on its poster (the value *Why it's a placeholder* in any overlay). Placeholders use the folders from Settings → Coming soon (you can switch its own movies and shows off), and go when the real title arrives or leaves the list.
+  - **Added to Radarr and Sonarr**, optionally searching straight away, with a quality profile and root folder of your choice and at most a set number per run. Titles Radarr or Sonarr already have are left alone, and each is only added once. You can also show a placeholder until each one arrives. Then a title that's already out (digital release passed for movies, first episode aired for shows) and gets added and searched for skips its placeholder, since it should download soon. If it still isn't on Silo 6 hours later, it gets one.
 
   Lists don't always give TMDB or TVDB ids (Seerr gives only ids, Letterboxd only a name), so each missing title is looked up once in Radarr or Sonarr and remembered in `/data/lookups.json`.
 
