@@ -217,6 +217,8 @@ In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull
 
 ## Development
 
+Pull requests describe their change in a new file in [`changelog.d/`](changelog.d/README.md) rather than editing `CHANGELOG.md`; releases fold those in ([RELEASING.md](RELEASING.md)).
+
 ```bash
 pip install -r requirements.txt
 python tests/mock_servers.py 9100 &          # fake Silo, Sonarr, Radarr, Maintainerr, Tautulli, Tracearr and TMDB

@@ -1,17 +1,13 @@
 # Changelog
 
 Every feature that is added, changed or removed is listed here, newest first, so the README
-and release notes can be updated from one place. Each pull request adds its line under
-**Unreleased**; a release moves those lines under its version number.
+and release notes can be updated from one place. Pull requests don't edit this file: each one adds
+a small file to [`changelog.d/`](changelog.d/README.md), and a release folds them in here under its
+version number (see [RELEASING.md](RELEASING.md)).
 
 ## Unreleased
 
 ### Added
-- Versioning: Settings → Updates shows the running version and the commit it was built from, with
-  a **Check for updates** button (newer releases, or for `:latest` images the pull requests merged
-  since the build) and how to update. Optional automatic check with an **Update available** badge.
-  `GET /api/v1/version` and `GET /api/v1/updates` in the API. A `v*` tag now publishes a GitHub release with notes
-  from this file. (#14)
 - Public REST API at `/api/v1`, protected by an API key (Settings → API, or `PLACARRD_API_KEY`), covering
   overlays, library, runs, settings, placeholders, webhooks, images, collections and backups. Interactive docs at
   `/api/docs`, OpenAPI spec at `/api/v1/openapi.json`, and `/api/v1/health` for uptime checks.
@@ -39,8 +35,6 @@ and release notes can be updated from one place. Each pull request adds its line
   in Continue Watching. (#5)
 
 ### Changed
-- Settings is laid out as a sidebar of pages in groups (General, Connections, Automation, System),
-  one page at a time, each with its own address (`/settings/<page>`) and a status dot per service. (#14)
 - Placeholders use a 2-second clip, so a play counts as watched rather than in progress. (#3)
 - Placeholders for movies use digital release dates only; cinema dates are an opt-in setting. (#4, #6)
 - The web app is served with `Cache-Control: no-cache`, so browsers pick up fixes after an update. (#7)
