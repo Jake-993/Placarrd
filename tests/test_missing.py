@@ -38,6 +38,7 @@ class FakeArr:
         if not v or v["kind"] != self.kind:
             return None
         return {"title": v["title"], "year": 2024, ("tmdbId" if self.kind == "movie" else "tvdbId"): key,
+                ("digitalRelease" if self.kind == "movie" else "firstAired"): v.get("out", "2024-01-01T00:00:00Z"),
                 "originalLanguage": {"name": v.get("lang", "English")},
                 **({"id": 9} if v.get("have") else {})}
 
@@ -179,11 +180,11 @@ def test_arr_options_endpoint():
 
 
 def test_missing_titles_in_other_languages_are_left_out(arr):
-    c = col(placeholders=True, grab=True)
+    c = col(placeholders=True, grab=True, search=False)  # not searched for: it still gets a placeholder
     c["languages"] = ["en"]
     got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
                          lambda s: None, missing.Resolver(CFG))
-    assert [p["id"] for p in got["placeholders"]] == ["701"] and arr.added == [("movie", "Elsewhere", True)]
+    assert [p["id"] for p in got["placeholders"]] == ["701"] and arr.added == [("movie", "Elsewhere", False)]
 
 
 def test_missing_titles_in_left_out_languages_are_skipped(arr):
@@ -192,3 +193,31 @@ def test_missing_titles_in_left_out_languages_are_skipped(arr):
     got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
                          lambda s: None, missing.Resolver(CFG))
     assert [p["id"] for p in got["placeholders"]] == ["700"]
+
+
+def test_titles_being_grabbed_skip_the_placeholder_until_the_grace_runs_out(arr, monkeypatch):
+    FakeArr.known[704] = {"kind": "movie", "title": "Not Out Yet", "out": "2099-01-01T00:00:00Z"}  # in cinemas, say, but not digital
+    c = col(placeholders=True, grab=True, max_per_run=1)
+    todo = MISSING[:3] + [lists.entry("movie", tmdb=704)]
+    got = missing.handle(CFG, c, todo, {}, False, lambda _: None, missing.Resolver(CFG))
+    # Elsewhere is added this run, Third waits its turn: neither gets a placeholder.
+    # In Radarr was added by hand (no telling when it comes); Not Out Yet won't download yet.
+    assert sorted(p["id"] for p in got["placeholders"]) == ["702", "704"]
+    assert set(got["grabbed"]) == {"movie:701"}
+    # 7 hours on, Elsewhere still isn't on Silo: now it gets one
+    old = {k: v - 7 * 3600 for k, v in got["grabbed"].items()}
+    got = missing.handle(CFG, c, todo, {"grabbed": old}, False, lambda _: None, missing.Resolver(CFG))
+    assert "701" in [p["id"] for p in got["placeholders"]] and "703" not in [p["id"] for p in got["placeholders"]]
+
+
+def test_out_follows_the_digital_release_date():
+    now = 1_800_000_000
+    assert missing.is_out({"out_at": "2020-05-01T00:00:00Z"}, now)
+    assert not missing.is_out({"out_at": "2099-05-01T00:00:00Z"}, now)
+    assert not missing.is_out({"out_at": None}, now) and not missing.is_out({}, now)  # no digital date: not out
+
+
+def test_no_search_or_no_grab_still_makes_placeholders(arr):
+    for m in ({"grab": False}, {"grab": True, "search": False}):
+        got = missing.handle(CFG, col(placeholders=True, **m), MISSING[:3], {}, False, lambda _: None, missing.Resolver(CFG))
+        assert len(got["placeholders"]) == 3
