@@ -298,3 +298,33 @@ def test_window_switches_rows_off_and_hides(monkeypatch):
     monkeypatch.setattr(collections, "active", lambda c, today: True)
     run(silo, [col])
     assert c["visibility"] == "visible" and row["enabled"] is True
+
+
+def test_list_refresh_hours():
+    assert collections.every_hours({"hours": "6"}) == 6
+    assert collections.every_hours({"schedule": "hourly"}) == 1 and collections.every_hours({"schedule": "weekly"}) == 168
+    assert collections.every_hours({}) == 24 and collections.every_hours({"hours": 0}) == 1 and collections.every_hours({"hours": 9999}) == 720
+    assert collections.cron_for(1) == "0 * * * *" and collections.cron_for(3) == "0 */3 * * *"
+    assert collections.cron_for(24) == "0 3 * * *" and collections.cron_for(168) == "0 3 * * 1" and collections.cron_for(72) == "0 3 */3 * *"
+
+
+def test_changing_how_often_silo_syncs_a_list_is_patched_not_reimported():
+    silo = FakeSilo()
+    trending = {"id": "tr", "name": "Trending", "kind": "list", "list": {"provider": "tmdb", "preset": "trending"}}
+    run(silo, [trending])
+    (sid, col), = silo.cols.items()
+    assert col["sync_schedule"] == "0 3 * * *"
+    run(silo, [{**trending, "list": {"provider": "tmdb", "preset": "trending", "hours": 6}}])
+    assert list(silo.cols) == [sid] and silo.cols[sid]["sync_schedule"] == "0 */6 * * *"
+
+
+def test_lists_signed_with_the_old_named_schedule_are_not_reimported():
+    silo = FakeSilo()
+    trending = {"id": "tr", "name": "Trending", "kind": "list", "list": {"provider": "tmdb", "preset": "trending"}}
+    run(silo, [trending])
+    (sid, _), = silo.cols.items()
+    st = collections.load_state()
+    st["tr"]["sig"] = collections._signature(collections.normalise({**trending, "list": {**trending["list"], "schedule": "weekly"}}), legacy=True)
+    collections.save_state(st)
+    run(silo, [{**trending, "list": {**trending["list"], "schedule": "weekly"}}])
+    assert list(silo.cols) == [sid]
