@@ -109,6 +109,8 @@ async def main():
         expect(await pg.evaluate("cur().conditions.length") == 1, "remove condition")
 
         print("overlay list")
+        if await pg.evaluate("S.cfg.overlays.indexOf(cur())") == 0:
+            await pg.click(".rail-tools button[data-ov=down]")  # so there's room to move it up
         i0 = await pg.evaluate("S.cfg.overlays.indexOf(cur())")
         await pg.click(".rail-tools button[data-ov=up]")
         expect(await pg.evaluate("S.cfg.overlays.indexOf(cur())") == i0 - 1, "move up")
@@ -148,7 +150,12 @@ async def main():
         expect("Popular" in names and names.count("Leaving soon") >= 2, "changes survive reload")
 
         print("preview against a library title")
-        await pg.select_option("#source", "c00010"); await pg.wait_for_timeout(800)
+        lib = await (await pg.request.get(BASE + "/api/library")).json()
+        title = next(r["title"] for r in lib["rows"] if r["content_id"] == "c00010")
+        await pg.click("#pickerBtn"); await pg.fill("#pickerQ", title[:6])
+        expect(await pg.locator(".picker-item").count() >= 1, "poster search finds the title")
+        await pg.click(f".picker-item:has(.t:text-is('{title}'))"); await pg.wait_for_timeout(800)
+        expect(await pg.input_value("#source") == "c00010", "picking a search result switches the poster")
         note = await pg.locator("#matchNote").text_content()
         expect(note.strip() != "", f"match note: {note}")
         await pg.click("#overlays li:has(.nm:text-is('People watched'))")
