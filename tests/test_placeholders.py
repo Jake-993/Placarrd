@@ -231,3 +231,60 @@ def test_old_stock_clips_are_updated_but_trailers_kept(env, monkeypatch):
     vid.write_bytes(b"a real trailer")
     ph.sync(cfg)
     assert vid.read_bytes() == b"a real trailer"
+
+
+class PlaySilo:
+    def __init__(self):
+        self.plays_by = {"m1": [{"user_id": "1", "profile_id": "p1", "ended_at": "2026-12-18T10:00:00Z"},
+                                {"user_id": "2", "profile_id": "q1", "ended_at": "2026-12-18T11:00:00Z"}],
+                         "s1": [{"user_id": "1", "profile_id": "p2", "ended_at": "2026-12-18T09:00:00Z"}]}
+        self.calls, self.ended, self.asked = [], [], []
+
+    def own_profiles(self):
+        return {"p1", "p2"}
+
+    def plays(self, cid, series=False, ended_after=None):
+        self.asked.append((cid, series, ended_after))
+        return [p for p in self.plays_by.get(cid, []) if not ended_after or p["ended_at"] > ended_after]
+
+    def unwatch(self, cid, profile, token=None):
+        self.calls.append((cid, profile, token))
+
+    def impersonate(self, user):
+        return f"tok-{user}"
+
+    def end_impersonation(self, token):
+        self.ended.append(token)
+
+
+def test_clear_plays(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    silo = PlaySilo()
+    rows = [{"content_id": "m1", "kind": "movie", "title": "M", "fields": {"placeholder.active": True}},
+            {"content_id": "s1", "kind": "series", "title": "S", "fields": {"placeholder.active": True}},
+            {"content_id": "x", "kind": "movie", "title": "Real", "fields": {}}]
+    assert ph.clear_plays(silo, rows) == 3
+    assert ("m1", "p1", None) in silo.calls and ("m1", "q1", "tok-2") in silo.calls and ("s1", "p2", None) in silo.calls
+    assert silo.ended == ["tok-2"]
+    assert ("s1", True, None) in silo.asked and not any(a[0] == "x" for a in silo.asked)
+    # next run only looks at newer plays
+    silo.calls.clear()
+    assert ph.clear_plays(silo, rows) == 0
+    assert ("m1", False, "2026-12-18T11:00:00Z") in silo.asked
+
+
+def test_clear_plays_retries_after_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    silo = PlaySilo()
+
+    def boom(user):
+        raise RuntimeError("HTTP 403")
+    silo.impersonate = boom
+    rows = [{"content_id": "m1", "kind": "movie", "title": "M", "fields": {"placeholder.active": True}}]
+    said = []
+    ph.clear_plays(silo, rows, said.append)
+    assert any("couldn't clear" in s for s in said)
+    silo.impersonate = lambda u: "tok"
+    silo.asked.clear()
+    ph.clear_plays(silo, rows)
+    assert silo.asked == [("m1", False, None)]  # watermark didn't move past the failed play
