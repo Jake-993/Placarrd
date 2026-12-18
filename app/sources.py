@@ -120,16 +120,28 @@ SOURCES = [
     {"key": "maintainerr", "name": "Maintainerr", "help": "Usually just the address. Add a key only if you set one in Maintainerr.", "about": "When titles in deleting collections will be removed.",
      "settings": [("url", "Address", "text", "http://192.168.1.20:6246"), ("api_key", "API key (if set)", "secret", ""),
                   ("deleting_only", "Only collections that delete", "bool", True)]},
-    {"key": "tautulli", "name": "Tautulli", "help": "Tautulli → Settings → Web Interface → API key. Only sees Plex.", "about": "Plex watch stats: plays, viewers, most watched.",
+    {"key": "tautulli", "name": "Tautulli", "help": "Tautulli → Settings → Web Interface → API key. Doesn't see plays on Silo: use Tracearr for those.", "about": "Watch stats from Tautulli: plays, viewers, most watched.",
      "settings": [("url", "Address", "text", "http://192.168.1.20:8181"), ("api_key", "API key", "secret", ""),
                   ("days", "Look back (days)", "number", 30), ("count", "Titles to rank", "number", 50)]},
-    {"key": "tracearr", "name": "Tracearr", "help": "Tracearr → Settings → API → create a public key (starts trr_pub_). Needs Tracearr 2.0 or later.", "about": "Watch stats across Plex, Jellyfin, Emby and Silo.",
+    {"key": "tracearr", "name": "Tracearr", "help": "Tracearr → Settings → API → create a public key (starts trr_pub_). Needs Tracearr 2.0 or later.", "about": "Watch stats across every server Tracearr monitors, Silo included.",
      "settings": [("url", "Address", "text", "http://192.168.1.20:3019"), ("api_key", "Public API key (trr_pub_…)", "secret", ""),
                   ("days", "Look back (days)", "number", 30), ("server_id", "Server ID (optional)", "text", "")]},
     {"key": "tmdb", "name": "TMDB", "help": "A free API key or read access token from themoviedb.org → Settings → API.", "about": "What's trending worldwide on TMDB.",
      "settings": [("api_key", "API key or read token", "secret", ""), ("window", "Trending window (day or week)", "text", "week"),
                   ("pages", "Pages to read (20 titles each)", "number", 3),
                   ("base_url", "API address", "text", "https://api.themoviedb.org")]},
+    {"key": "trakt", "name": "Trakt", "lists": True,
+     "help": "trakt.tv → Settings → Your API Apps → New Application (any name; redirect URI urn:ietf:wg:oauth:2.0:oob) → copy the Client ID.",
+     "about": "Trakt charts, lists and watchlists for collections.",
+     "settings": [("client_id", "Client ID", "secret", "")]},
+    {"key": "simkl", "name": "Simkl", "lists": True,
+     "help": "simkl.com → Settings → Developer → Create new app → copy the Client ID.",
+     "about": "Simkl's trending charts for collections.",
+     "settings": [("client_id", "Client ID", "secret", "")]},
+    {"key": "seerr", "name": "Seerr", "lists": True,
+     "help": "Seerr (or Overseerr, Jellyseerr) → Settings → General → API Key.",
+     "about": "Requests for collections: everyone's, or one collection per person.",
+     "settings": [("url", "Address", "text", "http://192.168.1.20:5055"), ("api_key", "API key", "secret", "")]},
     {"key": "placeholders", "name": "Coming soon placeholders",
      "help": "Add a folder for each to docker-compose (for example ./placeholders/movies:/placeholders/movies), "
              "mount the same folders into Silo and add them to your Movies and Shows libraries. Don't add them to Radarr or Sonarr.",
@@ -536,6 +548,9 @@ def gather(settings: dict, tz: str) -> tuple[dict, dict]:
 
 
 def test_source(key: str, c: dict, tz: str) -> dict:
+    if key not in FETCHERS:  # a list source (Trakt, Simkl, Seerr)
+        from . import lists
+        return lists.test(key, c)
     try:
         idx = FETCHERS[key]({**c, "enabled": True}, Clock(tz))
         return {"ok": True, "detail": f"Connected · {idx.count} titles with data"}
