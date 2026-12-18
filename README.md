@@ -141,6 +141,8 @@ Within v1, endpoints and fields are only ever added, never renamed or removed.
 
 Placarrd can also keep **server collections** on Silo up to date. Open **Collections**, pick one from **New** or start blank, and press **Sync to Silo** (they also sync on every scheduled run).
 
+The editor walks through it as numbered questions, and each answer decides what comes next: where the titles come from, which of them go in, what happens to titles you don't have (for lists), the order and how many, where it shows on Silo, when it shows, and its poster.
+
 ![Collections](screens/collections.png)
 
 There are two kinds:
@@ -162,7 +164,7 @@ There are two kinds:
 
   **Blocklist.** Hover a title in any collection's preview and press **Block** to keep it out of that collection or out of every collection. The **Blocklist** tab lists everything blocked, where you can let titles back in or change their reach.
 
-  **What it holds.** A list collection holds either what's on Silo or the whole list. With the whole list, titles you don't have yet are in it as placeholders (see Missing titles), and they count toward the number you keep. The preview shows exactly what will be in the collection, and puts anything cut by the limit under "Not making this collection".
+  **Titles you don't have.** A list collection either leaves out titles that aren't on Silo or puts them in as placeholders (see Missing titles), and they count toward the number you keep. The preview shows exactly what will be in the collection, and puts anything cut by the limit under "Not making this collection".
 
   **Same name on Silo.** Placarrd marks its own collections and only changes those. If Silo already has a collection with the same name, the editor asks once whether to use it or rename yours, and scheduled syncs never wait on that choice.
 
