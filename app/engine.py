@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import store
+from . import placeholders, store
 from .clients import Silo
 from .render import fill_template, has_marker, render_to_jpeg
 from .sources import gather
@@ -111,6 +111,8 @@ def plan(cfg: dict) -> tuple[list[dict], dict]:
             alt = fields.get("radarr.added_ago", fields.get("sonarr.added_ago"))
             if alt is not None:
                 fields["silo.added_ago"] = alt
+        if fields.get("placeholder.active"):
+            fields.pop("silo.added_ago", None)  # a placeholder isn't really new on Silo
         chosen = choose(cfg["overlays"], fields, kind)
         rows.append({"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"),
                      "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
@@ -189,6 +191,10 @@ def run(dry: bool = False, force: bool = False) -> None:
         silo = silo_client(cfg)
         by_id = {o["id"]: o for o in cfg["overlays"]}
         _say(("Dry run" if dry else "Run") + " started")
+        try:
+            placeholders.sync(cfg, dry, _say)
+        except Exception as e:
+            _say(f"Placeholders skipped: {short_error(e)}")
         rows, errors = plan(cfg)
         RUN["sources"] = errors
         for k, e in errors.items():

@@ -18,4 +18,8 @@ services:
       # MAINTAINERR_URL, TAUTULLI_URL, TRACEARR_URL (+ _API_KEY) and TMDB_API_KEY work the same way
     volumes:
       - ./placarrd:/data      # config, state and the clean poster backups
+      # Optional: coming-soon placeholders. Mount the same two folders into Silo
+      # and add them to your Movies and Shows libraries (not to Radarr or Sonarr).
+      # - /mnt/media/placeholders/movies:/placeholders/movies
+      # - /mnt/media/placeholders/tv:/placeholders/tv
     restart: unless-stopped
