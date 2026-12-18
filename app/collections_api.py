@@ -98,10 +98,35 @@ def preview(req: PreviewReq):
             missing += miss
         got = total
         out["people"] = people
+        return {**out, "count": len(got), "items": [_item(r) for r in got[:200]], "missing": len(missing),
+                "missing_items": [collections._brief(e) for e in missing[:100]]}
+    return {**out, **list_preview(col, rows, entries)}
+
+
+def list_preview(col: dict, rows: list[dict], entries: list[dict]) -> dict:
+    """Exactly what the collection will hold, in order, and what passes its filters but doesn't make it.
+    items: titles on Silo, plus (when it holds the whole list) placeholders for the ones that aren't."""
+    whole = collections.whole_list(col)
+    got, missing = collections.pick_list(col, rows, entries)
+    every = collections.pick_slots({**col, "limit": 0}, rows, entries)  # before the limit
+    limit = col["limit"]
+    if whole:
+        kept = every[:limit] if limit else every
+        if col["sort"]["field"]:  # sorted titles first; placeholders have nothing to sort by yet
+            items = [_item(r) for r in got] + [{**collections._brief(e), "placeholder": True} for e, r in kept if r is None]
+        else:
+            items = [_item(r) if r is not None else {**collections._brief(e), "placeholder": True} for e, r in kept]
+        over = [collections._brief(e) for e, _ in every[len(kept):]]
+        not_on = []
     else:
-        got, missing = collections.pick_list(col, rows, entries)
-    return {**out, "count": len(got), "items": [_item(r) for r in got[:200]], "missing": len(missing),
-            "missing_items": [collections._brief(e) for e in missing[:100]]}
+        items = [_item(r) for r in got]
+        shown = {r["content_id"] for r in got}
+        over = [collections._brief(e) for e, r in every if r is not None and r["content_id"] not in shown]
+        not_on = [collections._brief(e) for e, r in every if r is None]
+    return {"whole": whole, "limit": limit, "count": sum(1 for i in items if not i.get("placeholder")),
+            "placeholders": sum(1 for i in items if i.get("placeholder")), "items": items[:300],
+            "over_limit": len(over), "over_limit_items": over[:100],
+            "missing": len(missing), "missing_items": [collections._brief(e) for e in (missing if whole else not_on)[:100]]}
 
 
 class SyncReq(BaseModel):
@@ -214,6 +239,21 @@ def patch_row(row_id: str, req: RowPatch):
         raise HTTPException(400, "Nothing to change")
     _silo_call(_silo().update_section, row_id, body)
     return {"ok": True}
+
+
+@router.get("/on-silo", summary="Every collection on Silo, marked when Placarrd keeps it",
+            description="For spotting a name that's already taken before the first sync. key is the Placarrd "
+                        "collection it belongs to, or null for one Placarrd doesn't manage.")
+def on_silo():
+    try:
+        everything = engine.silo_client(store.load_config()).admin_collections()
+    except Exception as e:
+        raise HTTPException(502, str(e))
+    cols = store.load_config().get("collections") or []
+    keyed = collections.ours(everything, [c["id"] for c in cols], collections.load_state())
+    by_sid = {str(c.get("id")): k for k, cs in keyed.items() for c in cs}
+    return [{"id": str(c.get("id")), "title": c.get("title") or "", "items": c.get("item_count"),
+             "key": by_sid.get(str(c.get("id")))} for c in everything]
 
 
 @router.get("/{cid}", summary="One collection")

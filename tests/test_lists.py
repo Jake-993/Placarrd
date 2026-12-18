@@ -86,7 +86,7 @@ def test_read_list_becomes_a_manual_collection_in_order(reads):
     silo = FakeSilo()
     counts, _ = run(silo, [trakt()])
     (sid, col), = silo.cols.items()
-    assert col["collection_type"] == "manual" and col["management_key"] == "tt"
+    assert col["collection_type"] == "manual" and col["slug"] == "placarrd-tt"
     assert silo.members[sid] == ["m2", "s1", "m1"]
     st = collections.load_state()["tt"]
     assert st["count"] == 3 and st["missing"] == 1 and st["missing_titles"][0]["title"] == "Not Here"
@@ -129,7 +129,7 @@ def test_seerr_one_collection_per_person(reads):
     by_title = {c["title"]: c for c in silo.cols.values()}
     assert set(by_title) == {"Sam's requests", "Alex's requests"}
     assert silo.members[by_title["Sam's requests"]["id"]] == ["m2", "m1"]
-    assert by_title["Alex's requests"]["management_key"] == "rq:2"
+    assert by_title["Alex's requests"]["slug"] == "placarrd-rq-2"
     assert not silo._secs()  # people's collections get no rows
     st = collections.load_state()
     assert st["rq"]["people"] == 2 and st["rq"]["missing"] == 1 and st["rq:1"]["count"] == 2
@@ -381,3 +381,19 @@ def test_new_collections_start_on_english_only(tmp_path, monkeypatch):
     assert made["languages"] == ["en"] and made["languages_mode"] == "only"
     anyl = c.post("/api/collections", json={"name": "Any", "languages": []}).json()
     assert anyl["languages"] == []
+
+
+def test_whole_list_limit_counts_placeholders_and_preview_shows_what_makes_it():
+    from app import collections_api
+    rows = [lang_row(c, c.upper(), "en", tmdb=i) for i, c in ((1, "a"), (3, "c"), (5, "e"))]
+    entries = [lists.entry("movie", tmdb=i, title=f"T{i}") for i in range(1, 7)]
+    only = collections.normalise(trakt(limit=2, languages=[]))
+    res = collections_api.list_preview(only, rows, entries)
+    assert [i["content_id"] for i in res["items"]] == ["a", "c"] and res["over_limit"] == 1  # e is on Silo but over the limit
+    assert [m["tmdb_id"] for m in res["missing_items"]] == [2, 4, 6] and not res["whole"]
+    whole = collections.normalise(trakt(limit=4, languages=[], missing={"placeholders": True}))
+    res = collections_api.list_preview(whole, rows, entries)
+    assert [i.get("content_id") or f"ph{i['tmdb_id']}" for i in res["items"]] == ["a", "ph2", "c", "ph4"]
+    assert res["count"] == 2 and res["placeholders"] == 2 and res["over_limit"] == 2
+    members, missing = collections.pick_list(whole, rows, entries)
+    assert [e["tmdb_id"] for e in missing] == [2, 4]  # only placeholders that make the cut
