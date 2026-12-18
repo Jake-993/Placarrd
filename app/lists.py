@@ -191,7 +191,7 @@ def read_simkl(lst: dict, conf: dict, want: int) -> list[dict]:
 # ---------------------------------------------------------------- Seerr (Overseerr / Jellyseerr)
 def seerr_user(u: dict) -> dict:
     u = u or {}
-    name = u.get("displayName") or u.get("username") or u.get("plexUsername") or u.get("jellyfinUsername") \
+    name = u.get("displayName") or u.get("username") \
         or str(u.get("email") or "").split("@")[0] or f"User {u.get('id')}"
     return {"id": str(u.get("id") or name), "name": name}
 
