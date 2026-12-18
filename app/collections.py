@@ -356,6 +356,9 @@ class Sync:
             found = self.silo.import_collection(lst["provider"], body)
             self.counts["created"] += 1
             self.say(f"Collection {col['name']}: imported by Silo")
+            created = True
+        else:
+            created = False
         vis = "visible" if col["show_in_tab"] else "hidden"
         patch = {}
         if found.get("title") != col["name"]:
@@ -367,7 +370,7 @@ class Sync:
         if patch:
             self.silo.update_collection(str(found["id"]), patch)
             self.counts["updated"] += 1
-        elif found.get("id"):
+        elif not created:
             self.counts["unchanged"] += 1
         self._note(col["id"], silo_id=str(found.get("id") or ""), sig=sig, count=found.get("item_count"),
                    synced=datetime.now(timezone.utc).isoformat(),

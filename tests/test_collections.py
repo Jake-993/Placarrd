@@ -213,3 +213,21 @@ def test_config_validation(tmp_path):
     cfg["collections"] = "x"
     assert client.put("/api/config", json=cfg).status_code == 400
     assert len(client.get("/api/collections/starters").json()) > 10
+
+
+def test_collection_api():
+    from fastapi.testclient import TestClient
+    from app import main
+    main._cache.clear()
+    client = TestClient(main.app)
+    r = client.post("/api/collections", json={"name": "Leaving soon", "conditions": [{"field": "maintainerr.delete_in", "op": "exists"}]})
+    assert r.status_code == 201
+    cid = r.json()["id"]
+    assert client.get("/api/collections").json()[0]["name"] == "Leaving soon"
+    assert client.put(f"/api/collections/{cid}", json={"limit": 5}).json()["limit"] == 5
+    assert client.get(f"/api/collections/{cid}").json()["conditions"][0]["field"] == "maintainerr.delete_in"
+    assert client.get("/api/collections/starters").status_code == 200
+    assert client.get("/api/collections/status").json() == {}
+    assert client.post("/api/collections", json={"id": cid}).status_code == 409
+    assert client.delete(f"/api/collections/{cid}").json() == {"ok": True}
+    assert client.get(f"/api/collections/{cid}").status_code == 404
