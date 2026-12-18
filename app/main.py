@@ -152,7 +152,7 @@ def test(source: str):
             n = len(engine.silo_client(cfg).list_items("series", cfg["silo"].get("library_id") or None))
             return {"ok": True, "detail": f"Connected · {n} series"}
         except Exception as e:
-            return {"ok": False, "detail": str(e)}
+            return {"ok": False, "detail": "Not set up" if not cfg["silo"].get("url") else engine.short_error(e)}
     return test_source(source, cfg["sources"].get(source, {}), cfg["timezone"])
 
 
