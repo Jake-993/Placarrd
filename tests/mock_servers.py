@@ -3,7 +3,7 @@ import io, math, random, sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import FastAPI, Form, UploadFile, File, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import uvicorn
 
@@ -163,8 +163,31 @@ async def order_col(cid: str, request: Request):
     MEMBERS[cid] = (await request.json())["ordered_ids"]; return {"ok": True}
 
 @app.put("/api/v2/admin/collections/{cid}/items/{item}")
-def add_item(cid: str, item: str):
-    if item not in MEMBERS[cid]: MEMBERS[cid].append(item)
+async def add_item(cid: str, item: str, request: Request):
+    body = await request.json() if (await request.body()) else {}
+    if not isinstance(body.get("position"), int):  # as Silo: position is required
+        return JSONResponse({"title": "Unprocessable Entity", "detail": "expected required property position to be present"}, status_code=422)
+    if item not in MEMBERS[cid]: MEMBERS[cid].insert(body["position"], item)
+    return Response(status_code=204)
+
+POSTERS = {}
+
+@app.put("/api/v2/admin/collections/{cid}/poster")
+async def col_poster(cid: str, request: Request):
+    form = await request.form()
+    if "image" not in form:
+        return JSONResponse({"detail": "image or source_url required"}, status_code=422)
+    POSTERS[cid] = await form["image"].read()
+    COLS[cid]["poster_url"] = f"/mock/collection-poster/{cid}"
+    return COLS[cid]
+
+@app.get("/mock/collection-poster/{cid}")
+def col_poster_get(cid: str):
+    return Response(POSTERS.get(cid, b""), media_type="image/jpeg")
+
+@app.delete("/api/v2/admin/collections/{cid}/image")
+def col_image_delete(cid: str, type: str):
+    POSTERS.pop(cid, None); COLS.get(cid, {}).pop("poster_url", None)
     return Response(status_code=204)
 
 @app.delete("/api/v2/admin/collections/{cid}/items/{item}")

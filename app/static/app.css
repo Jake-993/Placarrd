@@ -358,6 +358,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .brand { white-space: nowrap; }
 .top { gap: 22px; }
 .stage-bar { flex-wrap: wrap; row-gap: 6px; }
+.poster-pick { display: flex; gap: 14px; align-items: flex-start; margin-top: 8px; }
+.col-poster { width: 120px; aspect-ratio: 2 / 3; border-radius: 4px; border: 1px solid var(--line2); object-fit: cover; flex: none; background: var(--raise); }
+.col-poster.empty { display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; box-sizing: border-box; color: var(--muted); font-size: 12px; }
 @media (max-width: 820px) {
   .conn-long, .conn-bad.named { display: none; }
   .conn-badn { display: flex; }
