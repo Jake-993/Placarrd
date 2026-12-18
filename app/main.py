@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import engine, store
+from . import engine, placeholders, store
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -153,6 +153,8 @@ def test(source: str):
             return {"ok": True, "detail": f"Connected · {n} series"}
         except Exception as e:
             return {"ok": False, "detail": "Not set up" if not cfg["silo"].get("url") else engine.short_error(e)}
+    if source == "placeholders":
+        return placeholders.test(cfg)
     return test_source(source, cfg["sources"].get(source, {}), cfg["timezone"])
 
 
@@ -396,6 +398,22 @@ def restore(bg: BackgroundTasks):
         raise HTTPException(409, "already running")
     bg.add_task(engine.restore_all)
     return {"ok": True}
+
+
+@app.get("/api/placeholders")
+def list_placeholders():
+    return sorted(({"key": k, "title": v.get("title"), "year": v.get("year"), "kind": v.get("kind"),
+                    "release": v.get("release"), "release_type": v.get("release_type")}
+                   for k, v in placeholders.load_state().items()), key=lambda r: r.get("release") or "9999")
+
+
+@app.post("/api/placeholders/remove")
+def remove_placeholders():
+    if engine.RUN["running"]:
+        raise HTTPException(409, "a run is going; try again when it finishes")
+    n = placeholders.remove_all(store.load_config())
+    _cache.pop("plan", None)
+    return {"ok": True, "removed": n}
 
 
 @app.get("/api/run")

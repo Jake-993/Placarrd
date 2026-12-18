@@ -113,7 +113,10 @@ def stags(): return [{"id": 1, "label": "4k"}, {"id": 2, "label": "kids"}]
 def series():
     return [{"id": i + 1, "title": s[0], "tvdbId": 1000 + i, "tmdbId": 3000 + i, "status": s[3], "tags": [1] if i in (1, 3) else [],
              "network": "Channel 4", "genres": ["Drama"], "monitored": True, "firstAired": D(-900),
-             "seasons": [{"seasonNumber": n} for n in range(0, 7)]} for i, s in enumerate(SHOWS)]
+             "seasons": [{"seasonNumber": n} for n in range(0, 7)], "statistics": {"episodeFileCount": 10}} for i, s in enumerate(SHOWS)] + [
+        # not on Silo yet: gets a coming-soon placeholder
+        {"id": 99, "title": "Brightwater", "year": 2027, "tvdbId": 1999, "tmdbId": 3999, "status": "upcoming", "monitored": True,
+         "firstAired": D(16), "seasons": [{"seasonNumber": 1}], "statistics": {"episodeFileCount": 0}, "tags": [], "genres": []}]
 
 @app.get("/radarr/api/v3/tag")
 def rtags(): return [{"id": 1, "label": "4k"}]
@@ -124,7 +127,9 @@ def movies():
              "monitored": True, "hasFile": True, "studio": "Northern Pictures", "genres": ["Drama"], "certification": "15",
              "runtime": 110, "added": D(-[2, 40, 3, 90, 60, 15][i % 6]), "inCinemas": D(-200), "digitalRelease": D([-20, -100, 5, -300, -45, -10][i % 6]),
              "movieFile": {"quality": {"quality": {"name": "Bluray-2160p" if i in (0, 2) else "WEBDL-1080p", "resolution": 2160 if i in (0, 2) else 1080}}}}
-            for i, m in enumerate(MOVIES)]
+            for i, m in enumerate(MOVIES)] + [
+        {"id": 99, "title": "The Lantern Road", "year": 2027, "tmdbId": 5999, "monitored": True, "hasFile": False,
+         "youTubeTrailerId": "xyz", "inCinemas": D(-20), "digitalRelease": D(9), "tags": [], "genres": []}]
 
 @app.get("/maintainerr/api/collections")
 def mcols():
