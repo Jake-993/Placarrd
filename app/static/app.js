@@ -1196,7 +1196,7 @@ function card(title, opts = {}, ...rows) {
 }
 function sourceSections(s) {
   const conf = S.cfg.sources[s.key] ||= { enabled: false };
-  return [card(s.name, { toggle: [conf, "enabled"], about: s.about },
+  return [card(s.name, { toggle: [conf, "enabled"] },
     s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
     s.help ? note(s.help) : null,
     testBtn(s.key)),
@@ -1320,7 +1320,7 @@ function updateSections() {
         : rel?.url ? h("a", { href: rel.url, target: "_blank", rel: "noopener" }, `Release ${rel.version} on GitHub`) : null)),
       card("How to update", { about: "Placarrd runs in Docker, so an update is a new image. Your settings, overlays and poster backups live in /data and carry over." },
         h("div", { class: "copy-row" }, h("input", { type: "text", readonly: true, value: cmd, class: "mono", onfocus: (e) => e.target.select() }), copy),
-        note("Run it in the folder with your docker-compose.yml. In Portainer, open the stack and use Pull and redeploy.")));
+        h("p", { class: "hint upd-hint" }, "Run it in the folder with your docker-compose.yml. In Portainer, open the stack and use Pull and redeploy.")));
   } else if (u && u.latest_release) {
     out.push(card("Latest release", {}, h("div", { class: "upd-links" },
       h("a", { href: u.latest_release.url, target: "_blank", rel: "noopener" }, `${u.latest_release.name || u.latest_release.version}`),
