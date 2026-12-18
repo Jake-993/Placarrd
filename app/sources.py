@@ -101,6 +101,7 @@ FIELDS = {
         ("placeholder.active", "Is a coming-soon placeholder", "bool", "both", True),
         ("placeholder.release_in", "Days until it comes out", "days_in", "both", 12),
         ("placeholder.release_label", "How it comes out (On digital, In cinemas, Premieres)", "text", "both", "On digital"),
+        ("placeholder.reason", "Why it's a placeholder (Request needed, Not in library)", "text", "both", "Request needed"),
     ],
     "api": [  # labels other programs put on a title through the API (app/labels.py)
         ("api.labels", "Labels set through the API", "list", "both", ["requested"]),

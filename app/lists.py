@@ -390,7 +390,8 @@ class Matcher:
 
     def __init__(self, rows: list[dict]):
         self.by_id, self.by_title = {}, {}
-        for r in rows:
+        # a real title wins over a placeholder for the same one (the file has just arrived)
+        for r in sorted(rows, key=lambda r: bool((r.get("fields") or {}).get("placeholder.active"))):
             for k, v in (r.get("ids") or {}).items():
                 if v:
                     self.by_id.setdefault((k, str(v)), []).append(r)

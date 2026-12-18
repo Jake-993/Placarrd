@@ -20,7 +20,7 @@ import logging
 import time
 from datetime import date, datetime, timezone
 
-from . import lists, store
+from . import lists, missing as missing_titles, store
 from .templating import check
 
 log = logging.getLogger("placarrd")
@@ -81,6 +81,7 @@ def normalise(col: dict) -> dict:
                  "url": str(lst.get("url") or "").strip(),
                  "schedule": lst.get("schedule") if lst.get("schedule") in SCHEDULES else "daily",
                  "status": lst.get("status") if lst.get("status") in lists.SEERR_STATUS else "all"}
+    c["missing"] = missing_titles.defaults(c.get("missing"))
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
         c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
     return c
@@ -233,7 +234,10 @@ def pick_list(col: dict, rows: list[dict], entries: list[dict]) -> tuple[list[di
         r = match.find(e)
         if r is None:
             missing.append(e)
-        elif r["content_id"] not in seen:
+            continue
+        if (r.get("fields") or {}).get("placeholder.active"):
+            missing.append(e)  # only a placeholder is on Silo: it shows in the collection but still isn't there
+        if r["content_id"] not in seen:
             seen.add(r["content_id"])
             members.append(r)
     return (members[:col["limit"]] if col["limit"] else members), missing
@@ -321,6 +325,7 @@ class Sync:
         self.counts = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "failed": 0}
         self._libraries = None
         self._sections = {}
+        self.resolver = missing_titles.Resolver(cfg)
         from .sources import safe_zone
         self.today = datetime.now(safe_zone(cfg.get("timezone"))).date()
 
@@ -400,6 +405,7 @@ class Sync:
                     self.state.pop(key)
             save_state(self.state)
             forget_lists({c["id"] for c in cols if read_by_placarrd(c)})
+            self.resolver.save()
         return self.counts
 
     def _note(self, key: str, **kw) -> None:
@@ -541,6 +547,9 @@ class Sync:
         ids = [str(r["content_id"]) for r in members]
         vis = self._visibility(col, len(ids))
         extra = {} if missing is None else {"missing": len(missing), "missing_titles": [_brief(e) for e in missing[:100]]}
+        if missing is not None:
+            got = missing_titles.handle(self.cfg, col, missing, self.state.get(key) or {}, self.dry, self.say, self.resolver)
+            extra.update(placeholders=got["placeholders"], grabbed=got["grabbed"])
         if not found and not ids and col["hide_empty"]:
             self.counts["unchanged"] += 1
             self._note(key, count=0, silo_id=None, **extra)

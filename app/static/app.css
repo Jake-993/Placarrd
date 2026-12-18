@@ -549,6 +549,10 @@ input[type=checkbox] { accent-color: var(--accent); }
 .rowlist .mv { display: flex; }
 .rowlist .empty-li { color: var(--muted); cursor: default; }
 .daymonth { display: inline-flex; gap: 4px; }
+.tick-row { margin: 10px 0 4px; }
+.tick-row.sub { margin: 4px 0 6px 26px; }
+.arr-picks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; min-width: 0; }
+.arr-picks select { min-width: 0; width: 100%; }
 .daymonth select { width: auto; }
 
 /* ---------------------------------------------------------------- phones
@@ -556,6 +560,7 @@ input[type=checkbox] { accent-color: var(--accent); }
    page tabs on their own swipeable row, side rails turn into a swipeable strip, and side panels
    drop below the main content. */
 @media (max-width: 820px) {
+  .arr-picks { grid-template-columns: 1fr; }
   :root { --hdr: 86px; } /* sticky header height: 44px brand row + 40px tabs + borders */
   html, body { height: auto; min-height: 100%; font-size: 14px; }
   body { overflow-x: hidden; }
