@@ -43,6 +43,7 @@ const S = {
   cfg: null, meta: null, ovId: null, sel: null,
   source: "sample:series", mode: "edit", stacked: true, side: "rules", view: "designer", setSec: null,
   undo: [], dirty: false, library: null, libErrors: {}, libSel: null, override: {},
+  autoSwitch: (() => { try { return localStorage.getItem("placarrd.autoSwitch") !== "0"; } catch { return true; } })(),
 };
 const cur = () => S.cfg.overlays.find((o) => o.id === S.ovId) || S.cfg.overlays[0];
 const layers = () => cur().layers;
@@ -708,10 +709,10 @@ function drawOverlays() {
   }
   syncUrl(false); // a rename, new or deleted overlay changes the address
 }
-function selectOverlay(id) {
+function selectOverlay(id, force = false) {
   S.ovId = id; S.sel = null;
   syncUrl(true);
-  const row = titleFor(cur());
+  const row = S.autoSwitch || force ? titleFor(cur()) : null;
   if (row && row.content_id !== S.source) {
     $("#source").value = row.content_id;
     setSource(row.content_id);
@@ -2102,6 +2103,11 @@ async function init() {
   $("#saveBtn").onclick = save;
   $("#source").onchange = (e) => { S.pickedSource = true; setSource(e.target.value); };
   initPicker();
+  $("#autoSwitchChk").checked = S.autoSwitch;
+  $("#autoSwitchChk").onchange = (e) => {
+    S.autoSwitch = e.target.checked;
+    try { localStorage.setItem("placarrd.autoSwitch", S.autoSwitch ? "1" : "0"); } catch {}
+  };
   $("#stackChk").onchange = (e) => { S.stacked = e.target.checked; drawCanvas(); };
   $("#poster").addEventListener("pointerdown", onPointerDown);
   $("#svg").addEventListener("pointermove", (e) => { const p = toCanvas(e); $("#cursorPos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`; });
@@ -2174,7 +2180,7 @@ async function init() {
     // the designer opened on a sample: swap in a title of theirs, unless they've started working already
     if (S.view !== "designer" || W.el || S.pickedSource || S.dirty || S.sel) return;
     S.routing = true; // the same page, not a new step in the browser's history
-    try { selectOverlay(S.ovId); } finally { S.routing = false; }
+    try { selectOverlay(S.ovId, true); } finally { S.routing = false; }
     syncUrl(false);
   });
 }
