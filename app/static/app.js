@@ -1493,7 +1493,7 @@ async function wizLoadLib() {
   W.lib = await api("/api/library?refresh=true").then((r) => r.rows || []).catch(() => []);
 }
 async function quietSave() {
-  S.cfg = await api("/api/config", { method: "PUT", body: S.cfg });
+  syncCfg(await api("/api/config", { method: "PUT", body: S.cfg }));
   S.dirty = false; $("#dirty").classList.remove("on");
 }
 async function openWizard(from) {
@@ -1667,9 +1667,20 @@ function drawWizard() {
 }
 
 /* ------------------------------------------------------------------ app */
+/* Settings fields hold on to the objects inside S.cfg, so a save updates them in place
+   rather than swapping in new ones; otherwise edits made after a save would go nowhere. */
+const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+function syncInto(dst, src) {
+  for (const k of Object.keys(dst)) if (!(k in src)) delete dst[k];
+  for (const [k, v] of Object.entries(src)) {
+    if (isObj(v) && isObj(dst[k])) syncInto(dst[k], v);
+    else dst[k] = v;
+  }
+}
+function syncCfg(fresh) { if (isObj(S.cfg)) syncInto(S.cfg, fresh); else S.cfg = fresh; }
 async function save() {
   try {
-    S.cfg = await api("/api/config", { method: "PUT", body: S.cfg });
+    syncCfg(await api("/api/config", { method: "PUT", body: S.cfg }));
     S.dirty = false; $("#dirty").classList.remove("on");
     toast("Saved");
   } catch (e) { toast("Save failed: " + e.message, true); }
