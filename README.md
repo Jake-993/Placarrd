@@ -73,7 +73,7 @@ services:
     restart: unless-stopped
 ```
 
-Paste this into a Portainer stack or `docker compose up -d`, then open `http://<host>:8686` and fill in **Settings**:
+Save this as `docker-compose.yml` (or paste it into a Portainer stack) and run `docker compose up -d`. A fuller example with every optional setting is in [`docker-compose.yml`](docker-compose.yml). Then open `http://<host>:8686` and fill in **Settings**:
 
 | Setting | Where to get it |
 |---|---|
@@ -88,6 +88,15 @@ Paste this into a Portainer stack or `docker compose up -d`, then open `http://<
 Switch on the sources you use and press **Save and test** on each. Then try **Library → Dry run**. When the previews look right, press **Apply to Silo**. From then on it runs by itself.
 
 Any `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL`, `TAUTULLI_URL` (and so on) environment variables pre-fill Settings on first start.
+
+**Updating.** From the folder with your `docker-compose.yml`:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull image**. Your settings and backups in `/data` are kept. To stay on one version instead of `latest`, use a version tag such as `ghcr.io/jake-993/placarrd:1.0.0`.
 
 **Login.** By default the web UI is open to anyone who can reach it. To require a login, set `PLACARRD_USERNAME` and `PLACARRD_PASSWORD`. You should do this if the port is reachable from outside your home network.
 
