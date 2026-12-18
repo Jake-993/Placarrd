@@ -222,7 +222,7 @@ function drawColEditor() {
     h("div", { class: "row" }, h("label", {}, "Name"), colInput(col, "name")),
     h("div", { class: "row" }, h("label", {}, "About"), colInput(col, "description", { placeholder: "Optional. Shown on Silo." })),
     h("div", { class: "row" }, h("label", {}, "Titles"), colSeg(col, "kind", [["rules", "Pick with rules"], ["list", "Follow a list"]])),
-    st.error ? h("p", { class: "warn", style: "margin-top:10px" }, `Last sync: ${st.error}`) : null));
+    clashBox(col) || (st.error ? h("p", { class: "warn", style: "margin-top:10px" }, `Last sync: ${st.error}`) : null)));
 
   if (col.kind === "rules") {
     const noRules = !col.conditions.some((c) => c.field);
@@ -288,12 +288,20 @@ function drawColEditor() {
       rows.push(languagePicker(col, L.provider));
       rows.push(listOrder(col));
     }
+    if (readByUs(col)) {
+      col.missing = { ...MISSING_DEFAULTS, ...(col.missing || {}) };
+      rows.push(h("div", { class: "row" }, h("label", {}, "Holds"), colSeg(col, "placeholders", [[false, "What's on Silo"], [true, "The whole list"]], "missing")));
+      rows.push(h("p", { class: "helptext" }, col.missing.placeholders
+        ? "Titles you don't have yet are in it too, as placeholders labelled under Missing titles below. They turn into the real title when it arrives."
+        : "Only the list's titles you already have. The rest are listed under Not on Silo."));
+    }
     rows.push(listEvery(col));
     rows.push(h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }),
       h("span", { class: "why" }, readByUs(col) ? (perUser(col) ? "titles each (0 keeps all)" : "titles (0 keeps all)") : "titles at most")));
     box.append(sec("List", ...rows,
       h("p", { class: "helptext" }, readByUs(col)
-        ? "Placarrd reads this list that often and keeps a collection on Silo of the titles you already have, in the order above. Titles you don't have are listed under Today."
+        ? (col.missing?.placeholders ? "Placarrd reads this list that often and keeps a collection on Silo of the whole list, in the order above, up to the number you keep. Today shows exactly what goes in."
+          : "Placarrd reads this list that often and keeps a collection on Silo of the titles you already have, in the order above, up to the number you keep. Today shows exactly what goes in.")
         : "Silo reads this list itself that often and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
   }
 
@@ -320,6 +328,27 @@ function drawColEditor() {
     anyRow ? h("div", { class: "row" }, h("label", {}, "Show"), colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles in the row")) : null,
     h("p", { class: "helptext" }, anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
   box.append(sec("When it shows", windowEditor(col)));
+}
+/* ---- a collection on Silo already has this name: take it over, or rename (asked once, here) */
+function clashBox(col) {
+  if (perUser(col)) return null;
+  const st = C.status[col.id] || {};
+  const want = (col.name || "").trim().toLowerCase();
+  const mine = (C.onSilo || []).some((c) => c.key === col.id || c.id === col.adopt);
+  const other = st.conflict ? { id: st.conflict.silo_id, title: st.conflict.title, items: st.conflict.items }
+    : (C.onSilo || []).find((c) => !c.key && c.title.trim().toLowerCase() === want);
+  if (!other || mine) return null;
+  if (col.adopt === other.id) {
+    return h("div", { class: "clash ok" }, h("p", {}, `Placarrd will take over Silo's “${other.title}” at the next sync and keep it from then on.`),
+      h("button", { class: "tool", onclick: () => { col.adopt = ""; markDirty(); drawColEditor(); } }, "Undo"));
+  }
+  return h("div", { class: "clash" },
+    h("p", {}, h("b", {}, `Silo already has a collection called “${other.title}”`), other.items != null ? ` (${other.items} title${other.items === 1 ? "" : "s"})` : "",
+      ". Placarrd didn't make it, or made it before it could mark it as its own. Silo won't allow two with the same name, so choose one:"),
+    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
+      h("button", { class: "btn", onclick: () => { col.adopt = other.id; markDirty(); drawColEditor(); } }, "Use that collection"),
+      h("button", { class: "btn ghost", onclick: () => { const x = $("#colEditor input"); x?.focus(); x?.select(); } }, "Rename this one")),
+    h("p", { class: "helptext" }, "Using it lets Placarrd replace its titles, name and poster on every sync. You're only asked once: after that, automatic runs carry on by themselves."));
 }
 /* ---- the collection's poster on Silo: generated, uploaded, or Silo's own */
 function posterSection(col) {
@@ -479,7 +508,8 @@ function missingSection(col, tick) {
   const out = [
     h("p", { class: "helptext", style: "margin-top:0" }, st.missing != null
       ? `${st.missing} title${st.missing === 1 ? "" : "s"} on the list ${st.missing === 1 ? "isn't" : "aren't"} on Silo at the last sync.` : "Titles on the list that aren't on Silo yet."),
-    h("div", { class: "tick-row" }, tick(M, "placeholders", "Add a placeholder for each one")),
+    h("p", { class: "helptext" }, M.placeholders ? "The collection holds the whole list (List → Holds), so each of these gets a placeholder:"
+      : "To show them in the collection as placeholders, set List → Holds to “The whole list”."),
   ];
   if (M.placeholders) {
     if (!ph.enabled) out.push(h("p", { class: "warn" }, "Placeholders need their folders set up first: ", h("a", { href: "/settings/placeholders" }, "Settings → Coming soon"), ". Turn it on there (you can switch off its own movies and shows)."));
@@ -565,14 +595,16 @@ function drawColPreview() {
   box.append(grid);
   if (got.length > 120) box.append(h("p", { class: "helptext", style: "padding:0 14px 14px" }, `And ${got.length - 120} more.`));
 }
-function posterGrid(items) {
-  return h("div", { class: "col-grid" }, items.slice(0, 120).map((r) => h("figure", { title: `${r.title} (${r.year || "?"})` },
-    h("img", { loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=150`, alt: "" }),
+function posterGrid(items, label = "") {
+  return h("div", { class: "col-grid" }, items.slice(0, 300).map((r) => h("figure", { title: `${r.title} (${r.year || "?"})` + (r.placeholder ? " · placeholder" : "") },
+    r.placeholder ? h("div", { class: "ph-card" }, h("b", {}, r.title || "?"), r.year ? h("span", {}, String(r.year)) : null,
+      h("i", {}, (curCol()?.missing?.label) || "Not in library"))
+      : h("img", { loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=150`, alt: "" }),
     h("figcaption", {}, h("span", {}, r.title)))));
 }
 let listPrevT = null;
 function drawListPreview(col, box, refresh = false) {
-  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort]);
+  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort, col.missing?.placeholders]);
   const paint = (res) => {
     if (curCol() !== col) return;
     box.innerHTML = "";
@@ -582,7 +614,8 @@ function drawListPreview(col, box, refresh = false) {
       return;
     }
     const when = res.read ? new Date(res.read * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-    box.append(h("div", { class: "panel-head" }, `Today · ${res.count} on Silo` + (res.missing ? ` · ${res.missing} not` : "")),
+    box.append(h("div", { class: "panel-head" }, res.whole ? `Today · ${res.count + (res.placeholders || 0)} titles · ${res.placeholders || 0} placeholders`
+      : `Today · ${res.count} on Silo` + (res.missing ? ` · ${res.missing} not` : "")),
       h("div", { class: "col-note list-note" },
         h("p", {}, `${res.listed} titles on the list${when ? `, read ${when}` : ""}.`),
         res.error ? h("p", { class: "warn" }, `The last read failed (${res.error}), so this is the copy before it.`) : null, again));
@@ -592,10 +625,13 @@ function drawListPreview(col, box, refresh = false) {
     }
     if (res.items.length) box.append(posterGrid(res.items));
     else box.append(h("div", { class: "col-note" }, h("p", {}, "None of the list's titles are on Silo yet." + (col.hide_empty ? " It stays hidden on Silo until one is." : ""))));
-    if (res.missing_items?.length) {
-      box.append(h("details", { class: "missing" }, h("summary", {}, `Not on Silo (${res.missing})`),
-        h("ol", {}, res.missing_items.map((m) => h("li", {}, m.title || m.imdb_id || `TMDB ${m.tmdb_id}`, m.year ? h("span", { class: "why" }, ` ${m.year}`) : null,
-          m.user ? h("span", { class: "why" }, ` · ${m.user}`) : null)))));
+    const list = (items) => h("ol", {}, items.map((m) => h("li", {}, m.title || m.imdb_id || `TMDB ${m.tmdb_id}`, m.year ? h("span", { class: "why" }, ` ${m.year}`) : null,
+      m.user ? h("span", { class: "why" }, ` · ${m.user}`) : null)));
+    if (res.over_limit) {
+      box.append(h("details", { class: "missing" }, h("summary", {}, `Not making this collection (${res.over_limit}, ${res.limit}-title limit reached)`), list(res.over_limit_items)));
+    }
+    if (!res.whole && res.missing_items?.length) {
+      box.append(h("details", { class: "missing" }, h("summary", {}, `Not on Silo (${res.missing})`), list(res.missing_items)));
     }
   };
   if (!refresh && C.listPrev?.key === key && C.listPrev.res) { paint(C.listPrev.res); return; }
@@ -690,6 +726,7 @@ async function openCollections() {
   loadSiloLibraries();
   drawColNewMenu();
   C.status = await api("/api/collections/status").catch(() => ({}));
+  C.onSilo = await api("/api/collections/on-silo").catch(() => null);
   if (!S.library) {
     try { const res = await getLibrary(); S.library = res.rows; S.libErrors = res.errors || {}; } catch {}
   }
