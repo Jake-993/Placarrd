@@ -1257,7 +1257,18 @@ function settingsNav(page) {
 }
 function drawSettingsNav() {
   const nav = $("#settings .set-nav");
-  if (nav) nav.replaceWith(settingsNav(settingsPage(S.setSec)));
+  if (!nav) return;
+  const fresh = settingsNav(settingsPage(S.setSec));
+  nav.replaceWith(fresh);
+  fresh.scrollLeft = nav.scrollLeft; // on phones the nav is a sideways row: keep its place
+  if (!fresh.scrollLeft) requestAnimationFrame(revealSetLink);
+}
+function revealSetLink() {
+  // on phones the nav is a sideways row: bring the open page's tab into view
+  const nav = $("#settings .set-nav"), on = nav && $(".set-link.on", nav);
+  if (!on || nav.scrollWidth <= nav.clientWidth) return;
+  const n = nav.getBoundingClientRect(), r = on.getBoundingClientRect();
+  nav.scrollLeft += r.left - n.left - (n.width - r.width) / 2;
 }
 function drawSettings() {
   const g = $("#settings");
@@ -1267,8 +1278,10 @@ function drawSettings() {
   const main = h("div", { class: "set-main" }, h("div", { class: "set-page", "data-sec": page.key },
     h("header", { class: "set-head" }, h("div", { class: "set-crumb" }, page.group), h("h1", {}, page.label), page.about ? h("p", {}, page.about) : null),
     page.sections()));
+  const navScroll = $(".set-nav", g)?.scrollLeft || 0;
   g.replaceChildren(settingsNav(page), main);
-  if (same) main.scrollTop = scroll;
+  if (same) { main.scrollTop = scroll; $(".set-nav", g).scrollLeft = navScroll; }
+  if (!same || !navScroll) requestAnimationFrame(revealSetLink);
 }
 function versionLabel() {
   const v = S.version;
