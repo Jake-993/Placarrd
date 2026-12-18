@@ -158,9 +158,11 @@ class Health(BaseModel):
 class RunInfo(BaseModel):
     running: bool
     dry: bool = Field(description="True for a dry run: previews only, nothing uploaded")
+    scope: Optional[str] = Field(None, description="What a partial run covers, like “Movies overlays”; empty for a full run")
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
-    progress: dict = Field(description="{done, total} titles", examples=[{"done": 40, "total": 120}])
+    progress: dict = Field(description="{done, total} titles, percent done and a rough eta_seconds (null until a few titles are done)",
+                           examples=[{"done": 40, "total": 120, "percent": 33, "eta_seconds": 95}])
     summary: dict = Field(description="Counts by result: applied, restored, unchanged, skipped, failed",
                           examples=[{"applied": 12, "restored": 1, "unchanged": 90, "skipped": 0, "failed": 0}])
     log: Optional[list[str]] = Field(None, description="Log lines (with ?log=true)")
@@ -186,8 +188,9 @@ class Status(BaseModel):
 def run_info(log: bool = False, results: bool = False) -> RunInfo:
     R = engine.RUN
     done, total = (R.get("progress") or [0, 0])[:2]
-    return RunInfo(running=R["running"], dry=bool(R.get("dry")), started_at=_iso(R.get("started")),
-                   finished_at=_iso(R.get("finished")), progress={"done": done, "total": total},
+    pct, eta = engine.pace(R)
+    return RunInfo(running=R["running"], dry=bool(R.get("dry")), scope=R.get("scope"), started_at=_iso(R.get("started")),
+                   finished_at=_iso(R.get("finished")), progress={"done": done, "total": total, "percent": pct, "eta_seconds": eta},
                    summary=dict(R.get("summary") or {}), log=list(R["log"]) if log else None,
                    results=list(R["results"]) if results else None)
 
@@ -812,6 +815,11 @@ def delete_id_label(kind: Kind, provider: Provider, value: str, name: str, refre
 class RunReq(BaseModel):
     dry: bool = Field(False, description="Previews only: nothing is uploaded")
     force: bool = Field(False, description="Re-upload every poster, even unchanged ones")
+    kind: Optional[Literal["movie", "series"]] = Field(
+        None, description="Only Movies (`movie`) or only Shows (`series`). Leave out for both")
+    overlay: Optional[str] = Field(
+        None, description="Only the titles one overlay touches, by its id: titles it matches now, and titles "
+                          "whose poster still carries it. Their posters are drawn with every overlay they get")
 
 
 runs = router("Runs", "/runs")
@@ -822,12 +830,15 @@ def current_run(log: bool = Query(False, description="Include the log"), results
     return run_info(log, results)
 
 
-@runs.post("", response_model=RunInfo, status_code=202, summary="Start a run",
-           responses={409: {"model": Error, "description": "A run is already going"}})
+@runs.post("", response_model=RunInfo, status_code=202, summary="Start a run (all titles, one kind, or one overlay)",
+           responses={409: {"model": Error, "description": "A run is already going"},
+                      400: {"model": Error, "description": "That kind is switched off in Settings"},
+                      404: {"model": Error, "description": "No overlay with that id"}})
 def start_run(body: RunReq, bg: BackgroundTasks):
-    """Applies overlays to every title on Silo. The first real run also switches on scheduled runs
-    and refreshes, as pressing Apply to Silo does. Poll `/runs/current` for progress."""
-    ui.start_run(ui.RunReq(dry=body.dry, force=body.force), bg)
+    """Applies overlays to every title on Silo, or with `kind` or `overlay` only to some of them
+    (a partial run leaves placeholders and collections alone). The first real run also switches on
+    scheduled runs and refreshes, as pressing Apply to Silo does. Poll `/runs/current` for progress."""
+    ui.start_run(ui.RunReq(dry=body.dry, force=body.force, kind=body.kind, overlay=body.overlay), bg)
     return run_info()
 
 

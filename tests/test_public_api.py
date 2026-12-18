@@ -238,6 +238,21 @@ def test_runs(env):
     assert st["posters_with_overlays"] == 1 and st["run"]["finished_at"]
 
 
+def test_partial_runs(env):
+    silo, c = env
+    r = c.post("/api/v1/runs", json={"kind": "series"})
+    assert r.status_code == 202 and not silo.uploads
+    cur = c.get("/api/v1/runs/current").json()
+    assert cur["scope"] == "Shows overlays" and cur["progress"]["percent"] in (None, 100)
+    assert c.post("/api/v1/runs", json={"kind": "movie"}).status_code == 202
+    assert set(silo.uploads) == {"m2"}
+    assert c.post("/api/v1/runs", json={"overlay": "nope"}).status_code == 404
+    assert c.post("/api/v1/runs", json={"kind": "films"}).status_code == 422
+    oid = store.load_config()["overlays"][0]["id"]
+    assert c.post("/api/v1/runs", json={"overlay": oid, "dry": True}).status_code == 202
+    assert c.get("/api/v1/runs/current").json()["scope"].endswith("overlay")
+
+
 def test_settings(env):
     _, c = env
     s = c.get("/api/v1/settings").json()

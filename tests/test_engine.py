@@ -241,3 +241,61 @@ def test_never_backs_up_an_overlaid_poster(env, monkeypatch):
     assert s["skipped"] >= 2 and not silo.uploads
     assert not (store.DATA / "originals" / "a.jpg").exists()
     assert any("already has a Placarrd overlay" in l for l in engine.RUN["log"])
+
+
+def test_kind_run_only_touches_that_kind(env, monkeypatch):
+    silo, _ = env
+    placed = []
+    monkeypatch.setattr(engine.placeholders, "sync", lambda *a, **k: placed.append(1))
+    monkeypatch.setattr(engine, "_collections", lambda *a, **k: placed.append(2))
+    run(kind="movie")
+    assert not silo.uploads and not placed  # no movie matches; placeholders and collections wait for a full run
+    assert engine.RUN["scope"] == "Movies overlays"
+    run(kind="series")
+    assert set(silo.uploads) == {"a", "b"} and not placed
+    run()
+    assert placed  # a full run still does both
+
+
+def test_overlay_run_only_touches_its_titles(env):
+    silo, data = env
+    cfg = store.load_config()
+    base = next(o for o in cfg["overlays"] if o["layers"])
+    only_a = "only-a"
+    cfg["overlays"].append({**base, "id": only_a, "name": "Only A", "slot": "Elsewhere", "applies": "both", "match": "all",
+                            "conditions": [{"field": "tracearr.rank", "op": "eq", "value": "1"}]})
+    store.save_config(cfg)
+    run(overlay_id=only_a)
+    assert set(silo.uploads) == {"a"}, engine.RUN["log"]
+    assert "b" not in store.load_state()
+    # a title that stops matching gets its original back from an overlay run too
+    run()
+    data["tmdb_id"].pop("1")
+    silo.uploads.clear()
+    s = run(overlay_id=only_a)
+    assert set(silo.uploads) == {"a"} and s["restored"] + s["applied"] == 1, engine.RUN["log"]
+
+
+def test_overlay_run_with_unknown_id(env):
+    silo, _ = env
+    run(overlay_id="nope")
+    assert not silo.uploads and "no longer exists" in engine.RUN["log"][-1]
+
+
+def test_pace():
+    r = {"running": True, "progress": [50, 200], "progress_since": 1000.0, "started": 900.0}
+    assert engine.pace(r, now=1100.0) == (25, 300)
+    assert engine.pace({**r, "progress": [1, 200]}, now=1100.0) == (0, None)  # too early to say
+    assert engine.pace({**r, "running": False}, now=1100.0) == (25, None)
+    assert engine.pace({"progress": [0, 0]}) == (None, None)
+
+
+def test_restore_all_counts_as_it_goes(env, monkeypatch):
+    silo, _ = env
+    run()
+    seen = []
+    real = silo.upload_poster
+    monkeypatch.setattr(silo, "upload_poster", lambda cid, data: (seen.append((dict(engine.RUN["summary"]), list(engine.RUN["progress"]))), real(cid, data)))
+    engine.restore_all()
+    assert engine.RUN["summary"]["restored"] == 2 and engine.RUN["progress"] == [2, 2]
+    assert seen[1][0]["restored"] == 1 and seen[1][1] == [1, 2]  # live, not only at the end

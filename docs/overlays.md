@@ -26,4 +26,6 @@ To reuse parts of one overlay, use **Copy to** on a layer (or on all of them) or
 
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
 
+**Syncing part of the library.** **Apply to Silo** on the Library page does every title, then placeholders and collections. **Sync Movie Overlays** and **Sync Shows Overlays** next to it do only that kind's posters. **Sync this overlay to Silo** in an overlay's rules does only the titles that overlay matches now, plus any whose poster still carries it, so it comes off where it no longer matches. A title's poster is always drawn with every overlay it gets, so other overlays on those titles are kept up to date too. The bar at the top shows how far a run has got and roughly how long is left.
+
 **Sharing designs.** **Share → Export** saves one overlay, or all of them, as a `.placarrd.json` file with its images inside. **Share → Import** adds overlays from someone else's file. Imported files are cleaned before use, so a shared file can't run code in your browser.

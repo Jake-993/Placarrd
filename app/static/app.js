@@ -1161,7 +1161,10 @@ function drawRules() {
     h("div", { class: "row" }, h("label", {}, "Slot"), slot, h("datalist", { id: "slotList" }, slots.map((s) => h("option", { value: s })))),
     h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows, unless ticked under Shows with. Different slots stack."),
     showWithRow(ov),
-    h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]]))));
+    h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])),
+    h("div", { class: "row" }, h("label"), h("button", { class: "btn ghost", style: "flex:1",
+      title: "Apply just this overlay now: the titles it matches, and any that still carry it. Other titles are left alone.",
+      onclick: () => startRun(false, { overlay: ov.id }) }, "Sync this overlay to Silo"))));
 
   const list = h("div", { class: "conds" });
   const f = previewFields();
@@ -1394,10 +1397,34 @@ async function libPreview(r) {
 
 /* ------------------------------------------------------------- activity */
 let pollT;
-async function startRun(dry) {
+async function startRun(dry, only = {}) {
   if (S.dirty) await save();
-  try { await api("/api/run", { method: "POST", body: { dry } }); show("activity"); poll(); watchRun(); }
+  try { await api("/api/run", { method: "POST", body: { dry, ...only } }); show("activity"); poll(); watchRun(); }
   catch (e) { toast(e.message, true); }
+}
+// Movies-only / Shows-only buttons, shown only for the kinds Placarrd reads from Silo
+function drawRunButtons() {
+  const silo = S.cfg?.silo || {};
+  $("#runMoviesBtn").style.display = silo.movies === false ? "none" : "";
+  $("#runShowsBtn").style.display = silo.series === false ? "none" : "";
+}
+// "42% · about 3 min left", from how fast the run has gone so far (null until there's enough to go on)
+function runPace(r) {
+  const [done, total] = r.progress || [0, 0];
+  if (!total) return null;
+  const pct = Math.floor((done / total) * 100);
+  const since = r.progress_since || r.started;
+  const spent = since ? Date.now() / 1000 - since : 0;
+  if (done >= total || done < 3 || spent < 5) return `${pct}%`;
+  const left = (spent / done) * (total - done);
+  const t = left < 60 ? "under a minute" : left < 5400 ? `${Math.round(left / 60)} min` : `${(left / 3600).toFixed(1)} h`;
+  return `${pct}% · about ${t} left`;
+}
+// What's running, in words: "Applying Movies overlays", "Restoring posters", "Dry run"…
+function runLabel(r) {
+  if (r.scope === "restore") return "Restoring posters";
+  if (r.scope === "collections") return r.dry ? "Collections dry run" : "Syncing collections";
+  return (r.dry ? "Dry run" : "Applying") + (r.scope ? ` ${r.scope}` : "");
 }
 let chipT;
 async function watchRun() {
@@ -1406,7 +1433,9 @@ async function watchRun() {
   const chip = $("#runningChip");
   if (r && r.running) {
     const [done, total] = r.progress || [0, 0];
-    chip.textContent = `${r.dry ? "Dry run" : "Applying"} ${done}/${total}`;
+    const pace = runPace(r);
+    chip.textContent = runLabel(r) + (pace ? ` · ${pace}` : total ? ` ${done}/${total}` : "");
+    chip.title = total ? `${done} of ${total} titles` : "";
     chip.style.display = "";
     chipT = setTimeout(watchRun, 2500);
   } else {
@@ -1428,8 +1457,10 @@ async function poll() {
   const pct = total ? Math.round((done / total) * 100) : 0;
   $("#progress").style.display = r.running && total ? "" : "none";
   $("#progress span").style.width = pct + "%";
-  $("#actSub").textContent = r.running ? `${r.dry ? "Dry run — nothing is uploaded" : "Running"} · ${done} of ${total} titles`
-    : r.finished ? `Last ${r.dry ? "dry run" : "run"} finished ${new Date(r.finished * 1000).toLocaleTimeString()}.` : "No runs yet since the container started.";
+  const pace = r.running ? runPace(r) : null;
+  const what = runLabel(r) + (r.dry ? " — nothing is uploaded" : "");
+  $("#actSub").textContent = r.running ? `${what} · ${done} of ${total} ${r.scope === "restore" ? "posters" : "titles"}${pace ? ` · ${pace}` : ""}`
+    : r.finished ? `Last ${r.scope === "restore" ? "restore" : r.scope === "collections" ? "collections sync" : `${r.dry ? "dry run" : "run"}${r.scope ? ` of ${r.scope}` : ""}`} finished ${new Date(r.finished * 1000).toLocaleTimeString()}.` : "No runs yet since the container started.";
   if (r.running) pollT = setTimeout(poll, 1200);
 }
 
@@ -2358,7 +2389,7 @@ function show(view) {
   syncUrl(true);
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
   $$(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + view));
-  if (view === "library") loadLibrary();
+  if (view === "library") { drawRunButtons(); loadLibrary(); }
   if (view === "activity") poll();
   if (view === "settings") { drawSettings(); showSection(settingsPage(S.setSec).key); }
   if (view === "designer") requestAnimationFrame(drawUI);
@@ -2410,6 +2441,8 @@ async function init() {
   window.addEventListener("popstate", applyRoute);
   $("#dryBtn").onclick = () => startRun(true);
   $("#runBtn").onclick = () => startRun(false);
+  $("#runMoviesBtn").onclick = () => startRun(false, { kind: "movie" });
+  $("#runShowsBtn").onclick = () => startRun(false, { kind: "series" });
   $("#restoreBtn").onclick = async () => {
     if (!confirm("Upload the saved original poster back to Silo for every overlaid title?")) return;
     await api("/api/restore", { method: "POST" }).catch((e) => toast(e.message, true));

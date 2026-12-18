@@ -16,8 +16,43 @@ from .templating import choose
 
 log = logging.getLogger("placarrd")
 
-RUN = {"running": False, "dry": False, "started": None, "finished": None,
+RUN = {"running": False, "dry": False, "started": None, "finished": None, "scope": None,
        "log": [], "results": [], "summary": {}, "sources": {}, "progress": [0, 0]}
+
+KIND_NAMES = {"movie": "Movies", "series": "Shows"}
+
+
+def scope_name(kind: str | None, overlay: dict | None) -> str | None:
+    """What a partial run covers, for the log and the Activity page (None: everything)."""
+    if overlay:
+        return f"“{overlay.get('name') or 'Untitled'}” overlay"
+    if kind:
+        return f"{KIND_NAMES[kind]} overlays"
+    return None
+
+
+def pace(run: dict, now: float | None = None) -> tuple[int | None, int | None]:
+    """(percent done, rough seconds left) of a run's posters, from how fast it has gone so far."""
+    done, total = (run.get("progress") or [0, 0])[:2]
+    if not total:
+        return None, None
+    pct = int(done * 100 / total)
+    since = run.get("progress_since") or run.get("started")
+    spent = (now or time.time()) - since if since else 0
+    if not run.get("running") or done >= total or done < 3 or spent < 5:
+        return pct, None
+    return pct, round(spent / done * (total - done))
+
+
+def in_scope(row: dict, prev: dict | None, kind: str | None, overlay: dict | None) -> bool:
+    """Does a partial run touch this title? An overlay run takes the titles that get the overlay
+    now and the ones whose poster still carries it from before (so it comes off where it no
+    longer matches). The poster is still drawn with every overlay the title gets."""
+    if kind and row["kind"] != kind:
+        return False
+    if overlay:
+        return overlay["id"] in row["overlays"] or bool(prev and overlay.get("name") in (prev.get("overlays") or []))
+    return True
 _run_lock = threading.Lock()
 
 
@@ -267,27 +302,38 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
                        "applied": datetime.now(timezone.utc).isoformat()}
 
 
-def run(dry: bool = False, force: bool = False, wait: float = 0) -> None:
-    """wait: seconds to wait for a webhook refresh that's busy (they take seconds)."""
+def run(dry: bool = False, force: bool = False, wait: float = 0, kind: str | None = None,
+        overlay_id: str | None = None) -> None:
+    """wait: seconds to wait for a webhook refresh that's busy (they take seconds).
+    kind ("movie" or "series") or overlay_id narrows the run to those titles' posters only;
+    placeholders and collections are left for a full run."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     if not (_run_lock.acquire(timeout=wait) if wait else _run_lock.acquire(blocking=False)):
         return
     try:
-        RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={}, progress=[0, 0])
         cfg = store.load_config()
-        silo = silo_client(cfg)
         by_id = {o["id"]: o for o in cfg["overlays"]}
-        _say(("Dry run" if dry else "Run") + " started")
-        try:
-            placeholders.sync(cfg, dry, _say)
-        except Exception as e:
-            _say(f"Placeholders skipped: {short_error(e)}")
+        overlay = by_id.get(overlay_id) if overlay_id else None
+        scope = scope_name(kind, overlay)
+        partial = bool(kind or overlay_id)
+        RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={},
+                   progress=[0, 0], progress_since=None, scope=scope)
+        if overlay_id and not overlay:
+            _say("Run stopped: that overlay no longer exists")
+            return
+        silo = silo_client(cfg)
+        _say(("Dry run" if dry else "Run") + (f" of {scope}" if scope else "") + " started")
+        if not partial:
+            try:
+                placeholders.sync(cfg, dry, _say)
+            except Exception as e:
+                _say(f"Placeholders skipped: {short_error(e)}")
         rows, errors = plan(cfg)
         RUN["sources"] = errors
         for k, e in errors.items():
             _say(f"{k} unavailable: {e}")
         _say(f"{len(rows)} titles in Silo · {sum(1 for r in rows if r['overlays'])} with an overlay")
-        if not dry and cfg["sources"].get("placeholders", {}).get("enabled"):
+        if not partial and not dry and cfg["sources"].get("placeholders", {}).get("enabled"):
             try:
                 placeholders.clear_plays(silo, rows, _say)
             except Exception as e:
@@ -295,8 +341,12 @@ def run(dry: bool = False, force: bool = False, wait: float = 0) -> None:
         state = store.load_state()
         counts = {"applied": 0, "restored": 0, "unchanged": 0, "skipped": 0, "failed": 0}
         RUN["summary"] = counts  # live: the Activity page polls this during the run
-        work = [r for r in rows if r["overlays"] or r["content_id"] in state]
+        work = [r for r in rows if (r["overlays"] or r["content_id"] in state)
+                and in_scope(r, state.get(r["content_id"]), kind, overlay)]
+        if partial:
+            _say(f"{len(work)} of them in this run")
         RUN["progress"] = [0, len(work)]
+        RUN["progress_since"] = time.time()  # posters start here: the time left is worked out from this
         lock = threading.Lock()
         done_since_save = 0
         streak = 0
@@ -345,7 +395,8 @@ def run(dry: bool = False, force: bool = False, wait: float = 0) -> None:
                 finish(futures[fut], action, entry)
         if not dry:
             store.save_state(state)
-        _collections(cfg, silo, rows, dry)
+        if not partial:
+            _collections(cfg, silo, rows, dry)
         RUN["summary"] = counts
         if stop.is_set():
             counts["not tried"] = len(work) - sum(counts.values())
@@ -376,7 +427,8 @@ def run_collections(dry: bool = False) -> None:
     if not _run_lock.acquire(blocking=False):
         return
     try:
-        RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={}, progress=[0, 0])
+        RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={}, progress=[0, 0],
+                   progress_since=None, scope="collections")
         cfg = store.load_config()
         _say(("Collections dry run" if dry else "Collections sync") + " started")
         rows, errors = plan(cfg)
@@ -395,21 +447,32 @@ def restore_all() -> None:
     if not _run_lock.acquire(timeout=120):
         return
     try:
-        RUN.update(running=True, dry=False, started=time.time(), finished=None, log=[], results=[], summary={})
+        counts = {"applied": 0, "restored": 0, "unchanged": 0, "skipped": 0, "failed": 0}
+        RUN.update(running=True, dry=False, started=time.time(), finished=None, log=[], results=[],
+                   summary=counts, scope="restore", progress=[0, 0], progress_since=None)  # live counts
         silo = silo_client(store.load_config())
         state = store.load_state()
+        RUN.update(progress=[0, len(state)], progress_since=time.time())
         _say(f"Restoring {len(state)} posters")
-        for cid in list(state):
+        for n, cid in enumerate(list(state), 1):
             orig = store.original_path(cid)
+            title = state[cid].get("title", cid)
             try:
                 if orig.exists():
                     silo.upload_poster(cid, orig.read_bytes())
-                    _say(f"restored {state[cid].get('title', cid)}")
+                    _say(f"restored {title}")
+                    counts["restored"] += 1
+                else:
+                    counts["skipped"] += 1
                 state.pop(cid)
             except Exception as e:
-                _say(f"failed {state[cid].get('title', cid)}: {short_error(e)}")
+                _say(f"failed {title}: {short_error(e)}")
+                counts["failed"] += 1
+            RUN["progress"][0] += 1
+            if not n % 25:
+                store.save_state(state)  # survive a restart mid-way
         store.save_state(state)
-        _say("Restore finished")
+        _say("Restore finished: " + (", ".join(f"{v} {k}" for k, v in counts.items() if v) or "nothing to do"))
     finally:
         RUN.update(running=False, finished=time.time())
         _run_lock.release()
