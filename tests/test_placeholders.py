@@ -30,6 +30,7 @@ def env(tmp_path, monkeypatch):
             {"title": "Already here", "year": 2026, "tmdbId": 15, "monitored": True, "hasFile": True, "digitalRelease": D(5)},
             {"title": "Out, not grabbed", "year": 2025, "tmdbId": 16, "monitored": True, "hasFile": False, "digitalRelease": D(-40)},
             {"title": "No dates", "year": 2029, "tmdbId": 17, "monitored": True, "hasFile": False},
+            {"title": "Disc only", "year": 2027, "tmdbId": 18, "monitored": True, "hasFile": False, "physicalRelease": D(5)},
         ],
         "series": [
             {"title": "New Show", "year": 2027, "tvdbId": 21, "tmdbId": 210, "monitored": True, "firstAired": D(20),
@@ -67,15 +68,23 @@ def test_defaults_and_meta():
 def test_makes_the_right_placeholders(env):
     cfg, movies, tv, _, _ = env
     c = ph.sync(cfg)
-    assert c["created"] == 3
+    assert c["created"] == 2
     st = ph.load_state()
-    assert set(st) == {"movie:11", "movie:12", "series:21"}
+    assert set(st) == {"movie:11", "series:21"}   # digital dates only: not the cinema or disc-only ones
     f = movies / "Soon Part 2 (2027) {tmdb-11}"
     assert (f / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4").stat().st_size == ph.CLIP.stat().st_size
     assert (f / ph.MARKER).is_file()
     assert (tv / "New Show (2027) {tvdb-21}" / "Specials" / "New Show S00E01 - Coming Soon.mp4").is_file()
-    assert st["movie:11"]["release_type"] == "digital"   # cinema date is past, digital is next
-    assert st["movie:12"]["release_type"] == "cinema"
+    assert st["movie:11"]["release_type"] == "digital"
+
+
+def test_include_cinema(env):
+    cfg, *_ = env
+    cfg["sources"]["placeholders"]["include_cinema"] = True
+    ph.sync(cfg)
+    st = ph.load_state()
+    assert st["movie:12"]["release_type"] == "cinema" and st["movie:11"]["release_type"] == "digital"
+    assert "movie:18" not in st
 
 
 def test_include_released(env):
@@ -92,7 +101,7 @@ def test_removed_when_the_real_file_arrives(env):
     c = ph.sync(cfg)
     assert c["removed"] == 1 and "movie:11" not in ph.load_state()
     assert not (movies / "Soon Part 2 (2027) {tmdb-11}").exists()
-    assert (movies / "In Cinemas (2027) {tmdb-12}").exists()
+    assert not list(movies.iterdir())
 
 
 def test_kept_when_radarr_is_down(env):
@@ -102,7 +111,7 @@ def test_kept_when_radarr_is_down(env):
     arr["series"][0]["statistics"]["episodeFileCount"] = 1
     ph.sync(cfg)
     st = ph.load_state()
-    assert "movie:11" in st and "movie:12" in st   # unknown: left alone
+    assert "movie:11" in st   # unknown: left alone
     assert "series:21" not in st                     # Sonarr answered: show has a file now
 
 
@@ -141,7 +150,7 @@ def test_dry_run_touches_nothing(env):
     cfg, movies, _, _, _ = env
     said = []
     c = ph.sync(cfg, dry=True, say=said.append)
-    assert c["created"] == 3 and list(movies.iterdir()) == [] and ph.load_state() == {}
+    assert c["created"] == 2 and list(movies.iterdir()) == [] and ph.load_state() == {}
 
 
 def test_fields_and_starter_overlay(env):
@@ -206,7 +215,7 @@ def test_trailer_used_when_downloaded(env, monkeypatch):
 def test_test_button(env, tmp_path):
     cfg, *_ = env
     r = ph.test(cfg)
-    assert r["ok"] and "2 movies and 1 show" in r["detail"], r
+    assert r["ok"] and "1 movie and 1 show" in r["detail"], r
     cfg["sources"]["placeholders"]["tv_dir"] = str(tmp_path / "missing")
     assert "doesn't exist" in ph.test(cfg)["detail"]
     cfg["sources"]["radarr"]["enabled"] = cfg["sources"]["sonarr"]["enabled"] = False
