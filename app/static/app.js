@@ -1456,7 +1456,37 @@ async function checkConn() {
   S.conn = r;
   if (S.view === "settings" && !W.el) $$("#settings .set-link .dot").length && drawSettingsNav();
   $("#setup").style.display = r.silo && r.silo.ok ? "none" : "";
-  $("#conn").innerHTML = Object.entries(r).map(([k, v]) => `<span class="${v.ok ? "ok" : "bad"}" title="${esc((names[k] || k) + ": " + (v.ok ? "connected" : v.error || "not connected"))}">${names[k] || k}</span>`).join("");
+  drawConn(r, names);
+}
+/* the header's service status: one "8 services: Healthy" item, with any that are failing
+   named beside it in red. The item opens the full list; each name links to its settings. */
+function drawConn(r, names) {
+  const all = Object.entries(r).map(([k, v]) => ({ key: k, name: names[k] || k, ok: !!v.ok, error: v.error || "" }));
+  const bad = all.filter((x) => !x.ok), good = all.length - bad.length;
+  const why = (x) => x.ok ? "Connected" : x.error || "Not connected";
+  const plural = (n) => `service${n === 1 ? "" : "s"}`;
+  const box = $("#conn");
+  if (!all.length) { box.replaceChildren(); return; }
+  const pop = h("div", { class: "menu right conn-pop" },
+    h("div", { class: "conn-pop-head" }, bad.length ? `${good} of ${all.length} healthy` : `All ${all.length} healthy`),
+    [...all.filter((x) => x.ok), ...bad].map((x) => h("a", { href: `/settings/${x.key}`, class: "conn-row " + (x.ok ? "ok" : "bad") },
+      h("i"), h("span", {}, x.name), h("small", {}, why(x)))),
+    h("a", { href: "/settings/silo", class: "conn-more" }, "Open settings"));
+  const n = good || all.length;
+  const sum = h("button", { class: "conn-sum " + (bad.length ? (good ? "part" : "bad") : "ok"), type: "button",
+    title: bad.length ? `${good} of ${all.length} services healthy` : `All ${all.length} services healthy`,
+    onclick: (e) => { e.stopPropagation(); $$(".menu").forEach((m) => m !== pop && m.classList.toggle("open", false)); pop.classList.toggle("open"); } },
+    h("i"), h("b", {}, String(n)), h("span", { class: "conn-long" }, ` ${plural(n)}:`), h("span", { class: "conn-word" }, good ? " Healthy" : " Failing"));
+  pop.addEventListener("click", (e) => { if (e.target.closest("a")) pop.classList.toggle("open", false); else e.stopPropagation(); });
+  // opens on hover or click, and never sticks: it closes when the pointer leaves or anything else is clicked
+  const wrap = h("div", { class: "menu-wrap conn-wrap" }, sum, pop);
+  let t;
+  wrap.addEventListener("pointerenter", (e) => { if (e.pointerType !== "mouse") return; clearTimeout(t); $$(".menu").forEach((m) => m !== pop && m.classList.toggle("open", false)); pop.classList.toggle("open", true); });
+  wrap.addEventListener("pointerleave", (e) => { if (e.pointerType !== "mouse") return; t = setTimeout(() => pop.classList.toggle("open", false), 150); });
+  box.replaceChildren(wrap,
+    ...(good ? bad.map((x) => h("a", { class: "conn-bad" + (bad.length > 1 ? " named" : ""), href: `/settings/${x.key}`, title: `${x.name}: ${why(x)}` }, h("i"), x.name)) : []),
+    // on a phone, two or more failing services share one chip that opens the list
+    good && bad.length > 1 ? h("button", { class: "conn-bad conn-badn", type: "button", onclick: (e) => { e.stopPropagation(); pop.classList.toggle("open"); } }, h("i"), `${bad.length} failing`) : null);
 }
 
 /* ------------------------------------------------------------ setup wizard */
