@@ -200,6 +200,11 @@ def run(dry: bool = False, force: bool = False) -> None:
         for k, e in errors.items():
             _say(f"{k} unavailable: {e}")
         _say(f"{len(rows)} titles in Silo · {sum(1 for r in rows if r['overlays'])} with an overlay")
+        if not dry and cfg["sources"].get("placeholders", {}).get("enabled"):
+            try:
+                placeholders.clear_plays(silo, rows, _say)
+            except Exception as e:
+                _say(f"Couldn't clear placeholder plays: {short_error(e)}")
         state = store.load_state()
         counts = {"applied": 0, "restored": 0, "unchanged": 0, "skipped": 0, "failed": 0}
         RUN["summary"] = counts  # live: the Activity page polls this during the run
