@@ -103,6 +103,16 @@ def test_choose_slots_and_order():
     assert got == ["first", "corner", "noslot"]
 
 
+def test_choose_show_with():
+    mk = lambda i, slot, with_=(): {"id": i, "name": i, "slot": slot, "enabled": True, "applies": "both",
+                                    "show_with": list(with_), "conditions": [{"field": "a", "op": "exists"}]}
+    names = lambda ovs: [o["name"] for o in choose(ovs, {"a": 1}, "movie")]
+    assert names([mk("a", "Top"), mk("b", "Top"), mk("c", "Top")]) == ["a"]
+    assert names([mk("a", "Top", ["b"]), mk("b", "Top"), mk("c", "Top")]) == ["a", "b"]  # either side can list the pair
+    assert names([mk("a", "Top"), mk("b", "Top", ["a"]), mk("c", "Top", ["a"])]) == ["a", "b"]  # c isn't paired with b
+    assert names([mk("a", "Top", ["b", "c"]), mk("b", "Top", ["c"]), mk("c", "Top")]) == ["a", "b", "c"]
+
+
 def test_default_overlays_are_valid():
     ovs = default_overlays()
     ids = [o["id"] for o in ovs]

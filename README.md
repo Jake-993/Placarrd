@@ -31,7 +31,7 @@ Every key is your own, entered in Settings. Placarrd doesn't ship with any.
 An overlay is made of three parts.
 
 - **Rules.** Pick any value from any source, then a comparison (*is at most*, *is between*, *contains*, *is one of*, *has a value*…). Choose whether **all** or **any** of the conditions must match, and whether it's for movies, shows or both.
-- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a movie can show *Just added* in the corner, *#2 on the server* at the top and *4K* together.
+- **Slot.** Overlays in the same slot replace each other, and the highest one in the list wins. Overlays in different slots stack, so a movie can show *Just added* in the corner, *#2 on the server* at the top and *4K* together. To let particular overlays in one slot show together, add them under **Shows with** in an overlay's rules (either side is enough), then line them up with **With other overlays**.
 - **Design.** Built from layers: text, rectangles, pills, circles, corner ribbons, bands, fades (top-to-bottom or sideways) and **your own images**, such as network logos or HDR and Dolby badges, uploaded as PNG. Everything can be dragged, resized and rotated. You can set colour, opacity, outline, font, weight, letter spacing, alignment and shrink-to-fit.
 
 Text can show any value, with optional formatting:

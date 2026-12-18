@@ -311,5 +311,9 @@ def test_overlay_preview_with_others(env, monkeypatch):
     c.post("/api/v1/overlays", json={"id": "alt", "name": "Alt", "slot": "Top", "layers": [{"type": "rect"}]})
     c.get("/api/v1/overlays/req/preview?with=alt,base")
     assert len(drawn[-1]) == n_req + n_base
+    c.patch("/api/v1/overlays/alt", json={"show_with": ["req", "gone"]})
+    assert c.get("/api/v1/overlays/alt").json()["show_with"] == ["req"]  # unknown ids are dropped
+    c.get("/api/v1/overlays/req/preview?with=alt")
+    assert len(drawn[-1]) == n_req + 1  # paired, so the same slot is fine
     c.get("/api/v1/overlays/base/preview?content_id=sample:movie&with=auto")
     assert len(drawn[-1]) == n_base

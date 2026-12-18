@@ -154,13 +154,16 @@ function matches(ov, f, kind) {
   const r = cs.map((c) => check(c, f));
   return ov.match === "any" ? r.some(Boolean) : r.every(Boolean);
 }
+/* set to show together, even in the same slot (either side can list the other) */
+const paired = (a, b) => (a.show_with || []).includes(b.id) || (b.show_with || []).includes(a.id);
 function choose(f, kind) {
-  const taken = new Set(), out = [];
+  const taken = new Map(), out = [];
   for (const ov of S.cfg.overlays) {
     if (!ov.enabled) continue;
     const slot = (ov.slot || "Main").trim().toLowerCase();
-    if (taken.has(slot)) continue;
-    if (matches(ov, f, kind)) { taken.add(slot); out.push(ov); }
+    const there = taken.get(slot) || [];
+    if (there.length && !there.every((o) => paired(ov, o))) continue;
+    if (matches(ov, f, kind)) { taken.set(slot, [...there, ov]); out.push(ov); }
   }
   return out;
 }
@@ -306,9 +309,10 @@ function saveStackWith() {
   try { localStorage.setItem("placarrd.stackWith", JSON.stringify(S.stackWith)); } catch { /* private mode */ }
 }
 const sameSlot = (a, b) => (a.slot || "Main").trim().toLowerCase() === (b.slot || "Main").trim().toLowerCase();
+const blocks = (a, b) => sameSlot(a, b) && !paired(a, b); // only one of them could ever show
 function autoStack(f) {
   const me = cur();
-  return choose(f, previewKind()).filter((o) => o.id !== me.id && !sameSlot(o, me));
+  return choose(f, previewKind()).filter((o) => o.id !== me.id && !blocks(o, me));
 }
 function stackPicked() {
   const p = S.stackWith[cur().id];
@@ -317,7 +321,7 @@ function stackPicked() {
 function stackOthers(f) {
   const me = cur(), p = stackPicked();
   if (!p) return autoStack(f);
-  return S.cfg.overlays.filter((o) => p.includes(o.id) && o.id !== me.id && !sameSlot(o, me));
+  return S.cfg.overlays.filter((o) => p.includes(o.id) && o.id !== me.id && !blocks(o, me));
 }
 function stackFor(f) {
   const all = [...stackOthers(f), cur()];
@@ -350,13 +354,14 @@ function drawStackPick() {
     const ids = new Set(p || others.map((x) => x.id));
     ids.has(o.id) ? ids.delete(o.id) : ids.add(o.id);
     // anything from the same slot as the new one gives way, as it would on Silo
-    if (ids.has(o.id)) for (const x of list) if (x.id !== o.id && ids.has(x.id) && sameSlot(x, o)) ids.delete(x.id);
+    if (ids.has(o.id)) for (const x of list) if (x.id !== o.id && ids.has(x.id) && blocks(x, o)) ids.delete(x.id);
     setStack(S.cfg.overlays.filter((x) => ids.has(x.id)).map((x) => x.id));
   };
   // the same slot as this overlay never shows with it, so those aren't offered
-  const free = list.filter((o) => !sameSlot(o, me)), clash = list.length - free.length;
+  const free = list.filter((o) => !blocks(o, me)), clash = list.length - free.length;
   const rows = free.map((o) => {
     const tags = [h("span", { class: "slot" }, o.slot || "Main")];
+    if (paired(o, me)) tags.push(h("span", { class: "tag" }, "Shows with it"));
     if (auto.has(o.id)) tags.push(h("span", { class: "tag gets" }, "This title gets it"));
     if (!o.enabled) tags.push(h("span", { class: "tag" }, "Off"));
     const box = h("input", { type: "checkbox", tabindex: "-1" });
@@ -372,7 +377,7 @@ function drawStackPick() {
     h("div", { class: "stack-head" }, h("b", {}, "Show with " + me.name), seg),
     free.length ? h("div", { class: "stack-list" }, ...rows)
       : h("p", { class: "stack-empty" }, list.length ? "Every other overlay is in the same slot as this one." : "There are no other overlays yet."),
-    clash ? h("p", { class: "stack-note" }, `${clash} in the ${me.slot || "Main"} slot ${clash === 1 ? "isn't" : "aren't"} listed: only one overlay per slot shows on a poster.`) : null,
+    clash ? h("p", { class: "stack-note" }, `${clash} in the ${me.slot || "Main"} slot ${clash === 1 ? "isn't" : "aren't"} listed: only one overlay per slot shows on a poster, unless you add them under Shows with in Rules.`) : null,
     h("p", { class: "stack-foot" }, "Tick any overlay to line this one up against it, even if this poster wouldn't get it. Overlays higher in the list draw on top. This only changes the preview."));
 }
 function drawCanvas() {
@@ -945,6 +950,27 @@ function opsFor(type) {
     list: ["contains", "not_contains", "exists", "missing"], bool: ["true", "false"] }[type] || all.map((o) => o[0]);
   return all.filter(([k]) => allow.includes(k));
 }
+/* overlays that still show with this one when they share a slot */
+function showWithRow(ov) {
+  const others = S.cfg.overlays.filter((o) => o.id !== ov.id);
+  const mine = others.filter((o) => paired(ov, o));
+  const change = (fn) => { snapshot(); fn(); markDirty(); drawRules(); drawOverlays(); drawCanvas(); };
+  const drop = (o) => change(() => {
+    ov.show_with = (ov.show_with || []).filter((x) => x !== o.id);
+    o.show_with = (o.show_with || []).filter((x) => x !== ov.id);
+  });
+  const add = h("select", { class: "sw-add" }, h("option", { value: "" }, mine.length ? "Add another…" : "Add an overlay…"),
+    others.filter((o) => !paired(ov, o)).sort((a, b) => sameSlot(b, ov) - sameSlot(a, ov))
+      .map((o) => h("option", { value: o.id }, `${o.name} (${o.slot || "Main"})`)));
+  add.onchange = () => { const id = add.value; if (id) change(() => { ov.show_with = [...(ov.show_with || []), id]; }); };
+  return h("div", { class: "row sw-row" }, h("label", {}, "Shows with"),
+    h("div", { class: "sw-box" },
+      mine.length ? h("div", { class: "sw-chips" }, mine.map((o) => h("span", { class: "sw-chip" + (sameSlot(o, ov) ? "" : " dim"),
+        title: sameSlot(o, ov) ? "Shows with this one even though they share a slot" : "In another slot, so it already stacks" },
+      o.name, h("button", { type: "button", "aria-label": `Remove ${o.name}`, onclick: () => drop(o) }, "×")))) : null,
+      add,
+      h("p", { class: "helptext" }, "These still show when they share this overlay's slot. Line them up with With other overlays above the poster.")));
+}
 function drawRules() {
   const box = $("#rulesPanel");
   box.innerHTML = "";
@@ -962,7 +988,8 @@ function drawRules() {
   box.append(sec("Overlay",
     h("div", { class: "row" }, h("label", {}, "Name"), name),
     h("div", { class: "row" }, h("label", {}, "Slot"), slot, h("datalist", { id: "slotList" }, slots.map((s) => h("option", { value: s })))),
-    h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows. Different slots stack."),
+    h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" }, "Same slot: only one shows, unless they're under Shows with. Different slots stack."),
+    showWithRow(ov),
     h("div", { class: "row" }, h("label", {}, "Applies to"), seg("applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]]))));
 
   const list = h("div", { class: "conds" });
