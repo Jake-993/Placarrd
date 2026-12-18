@@ -184,3 +184,11 @@ def test_missing_titles_in_other_languages_are_left_out(arr):
     got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
                          lambda s: None, missing.Resolver(CFG))
     assert [p["id"] for p in got["placeholders"]] == ["701"] and arr.added == [("movie", "Elsewhere", True)]
+
+
+def test_missing_titles_in_left_out_languages_are_skipped(arr):
+    c = col(placeholders=True, grab=False)
+    c["languages"], c["languages_mode"] = ["en"], "not"
+    got = missing.handle(CFG, c, [lists.entry("movie", tmdb=700), lists.entry("movie", tmdb=701)], {}, False,
+                         lambda s: None, missing.Resolver(CFG))
+    assert [p["id"] for p in got["placeholders"]] == ["700"]
