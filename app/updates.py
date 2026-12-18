@@ -8,6 +8,7 @@ Results are cached so the header badge doesn't hit GitHub's rate limit (60 an ho
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -49,10 +50,23 @@ def _main_status(repo: str, commit: str):
     head = commits[-1] if commits else None
     return {"behind_by": int(cmp.get("ahead_by") or 0),  # main is ahead of us by this many
             "status": cmp.get("status", ""), "url": cmp.get("html_url", ""),
-            "latest_commit": (head or {}).get("sha", commit),
-            "changes": [{"sha": c.get("sha", "")[:7], "message": (c.get("commit", {}).get("message") or "").split("\n")[0],
-                         "date": c.get("commit", {}).get("committer", {}).get("date", "")}
-                        for c in reversed(commits[-20:])]}
+            "latest_commit": (head or {}).get("sha", commit), "changes": _changes(commits)}
+
+
+def _changes(commits: list) -> list:
+    """What's new, newest first. Merged pull requests are listed by their titles; the commits
+    inside them, and merges of main into a branch, are left out as noise."""
+    rows = []
+    for c in commits:
+        msg = (c.get("commit", {}).get("message") or "").strip()
+        first, _, rest = msg.partition("\n")
+        pr = re.match(r"Merge pull request #(\d+)", first)
+        rows.append({"sha": c.get("sha", "")[:7], "pr": int(pr[1]) if pr else None, "merge": first.startswith("Merge "),
+                     "message": (rest.strip().split("\n")[0] or first) if pr else first,
+                     "date": c.get("commit", {}).get("committer", {}).get("date", "")})
+    prs = [r for r in rows if r["pr"]]
+    keep = prs or [r for r in rows if not r["merge"]] or rows
+    return [{k: r[k] for k in ("sha", "pr", "message", "date")} for r in reversed(keep)][:20]
 
 
 def check(force: bool = False) -> dict:
@@ -68,9 +82,9 @@ def check(force: bool = False) -> dict:
             if cur["channel"] == "main" and cur["commit"]:
                 out["main"] = _main_status(cur["repo"], cur["commit"])
             if out["main"] and out["main"]["behind_by"] > 0:
-                n = out["main"]["behind_by"]
+                n = len(out["main"]["changes"]) or out["main"]["behind_by"]
                 out["update_available"] = True
-                out["summary"] = f"{n} new change{'s' if n != 1 else ''} on main since this build."
+                out["summary"] = f"{n} new change{'s' if n != 1 else ''} since this build."
             elif rel and version.newer(rel["version"], cur["version"]) and cur["channel"] != "main":
                 out["update_available"] = True
                 out["summary"] = f"Version {rel['version']} is out."
