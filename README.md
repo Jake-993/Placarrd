@@ -170,7 +170,7 @@ There are two kinds:
 
   **Missing titles.** For a list Placarrd reads, you can also:
   - **Add a placeholder for each title that isn't on Silo.** It sits in the collection in the list's order, tagged with a label you choose (*Not in library*, *Request needed* or your own). The **Not in library** overlay shows that label on its poster (the value *Why it's a placeholder* in any overlay). Placeholders use the folders from Settings → Coming soon (you can switch its own movies and shows off), and go when the real title arrives or leaves the list.
-  - **Add them to Radarr and Sonarr**, optionally searching straight away, with a quality profile and root folder of your choice and at most a set number per run. Titles Radarr or Sonarr already have are left alone, and each is only added once.
+  - **Add them to Radarr and Sonarr**, optionally searching straight away, with a quality profile and root folder of your choice and at most a set number per run. Titles Radarr or Sonarr already have are left alone, and each is only added once. With placeholders on too, a title that's already out and gets added and searched for skips its placeholder, since it should download soon. If it still isn't on Silo 6 hours later, it gets one.
 
   Lists don't always give TMDB or TVDB ids (Seerr gives only ids, Letterboxd only a name), so each missing title is looked up once in Radarr or Sonarr and remembered in `/data/lookups.json`.
 
