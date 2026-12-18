@@ -1193,10 +1193,53 @@ function miniPoster(ov, cls = "") {
   const pick = previewRow(ov);
   const v = sampleVars(ov, pick && pick.row);
   const parts = (ov.layers || []).map((l) => layerSVG(l, v, false)).filter(Boolean);
-  const src = pick ? `/api/poster/${encodeURIComponent(pick.row.content_id)}?w=${cls === "big" ? 600 : 320}` : `/api/poster/sample:${kind}?w=320`;
+  const src = pick ? `/api/poster/${encodeURIComponent(pick.row.content_id)}?w=${cls === "big" ? 600 : Math.min(600, Math.round(300 * (window.devicePixelRatio || 1)))}` : `/api/poster/sample:${kind}?w=600`;
   const box = h("div", { class: "wiz-poster " + cls, title: pick ? pick.row.title + (pick.real ? "" : " (with sample values)") : "Sample poster" }, h("img", { src, alt: "" }));
   box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 1000 1500" preserveAspectRatio="none"><defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}</svg>`);
   return box;
+}
+/* hovering a small preview shows it large beside the card */
+function ruleLines(ov) {
+  const opName = Object.fromEntries(S.meta.ops);
+  return (ov.conditions || []).filter((c) => c.field).map((c) => {
+    const m = fieldMeta(c.field) || { label: c.field, type: "" };
+    const unit = String(m.type || "").startsWith("days") ? " days" : "";
+    const val = ["exists", "missing", "true", "false"].includes(c.op) ? "" : ` ${c.value}${c.op === "between" ? " and " + c.value2 : ""}${unit}`;
+    return { src: m.source_name || "", text: `${m.label} ${opName[c.op] || c.op}${val}` };
+  });
+}
+function zoomCard(ov) {
+  const pick = previewRow(ov);
+  const lines = ruleLines(ov);
+  const texts = (ov.layers || []).filter((l) => l.type === "text" && l.text).map((l) => l.text);
+  const v = sampleVars(ov, pick && pick.row);
+  const n = needs(ov);
+  return h("div", { class: "wiz-zoom" }, miniPoster(ov, "big"),
+    h("div", { class: "wiz-zinfo" },
+      h("h3", {}, ov.name || "New overlay"),
+      h("div", { class: "zl" }, "Shows when"),
+      lines.length ? h("ul", {}, lines.map((l, i) => h("li", {}, i ? h("i", {}, ov.match === "any" ? "or " : "and ") : null, l.text, l.src ? h("span", {}, l.src) : null)))
+        : h("p", {}, "No rules yet"),
+      h("div", { class: "zl" }, "Says"),
+      texts.map((t) => h("div", { class: "zt" }, h("b", {}, fill(t, v) || "(empty)"), t.includes("{") ? h("code", {}, t) : null)),
+      h("div", { class: "zl" }, "Where"),
+      h("p", {}, `${{ movie: "Films", series: "Shows", both: "Films and shows" }[ov.applies] || "Films and shows"} · ${ov.slot || "Main"} position`),
+      h("p", { class: "zp" }, pick ? (pick.real ? `Preview: ${pick.row.title}, which gets this today.` : `Preview: ${pick.row.title}, with example values. Nothing in your library matches right now.`) : "Preview uses a sample poster and example values."),
+      n.ok ? null : h("p", { class: "zw" }, `Needs ${n.missing.join(n.any ? " or " : " and ")}`)));
+}
+/* hovering a small preview shows it large beside the card, with its rules */
+function zoomable(el, ov) {
+  let pop;
+  el.addEventListener("mouseenter", () => {
+    pop = zoomCard(ov);
+    document.body.append(pop);
+    const r = el.getBoundingClientRect(), w = pop.offsetWidth, hgt = pop.offsetHeight;
+    const left = r.right + 14 + w < innerWidth ? r.right + 14 : Math.max(8, r.left - 14 - w);
+    pop.style.left = left + "px";
+    pop.style.top = clamp(r.top + r.height / 2 - hgt / 2, 8, Math.max(8, innerHeight - hgt - 8)) + "px";
+  });
+  el.addEventListener("mouseleave", () => { pop?.remove(); pop = null; });
+  return el;
 }
 const inkFor = (hex) => {
   const m = String(hex).replace("#", "").match(/^(..)(..)(..)/);
@@ -1278,7 +1321,7 @@ function wizTemplates(body) {
     const card = h("button", { class: "wiz-tcard" + (on ? " on" : "") + (n.ok ? "" : " off"), disabled: !n.ok,
       title: n.ok ? "" : `Needs ${n.missing.join(n.any ? " or " : " and ")}`,
       onclick: () => { W.chosen.has(o.id) ? W.chosen.delete(o.id) : W.chosen.add(o.id); card.classList.toggle("on", W.chosen.has(o.id)); count(); } },
-      miniPoster(o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Films", series: "Shows", both: "Films & shows" }[o.applies]} · ${o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
+      zoomable(miniPoster(o), o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Films", series: "Shows", both: "Films & shows" }[o.applies]} · ${o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
     return card;
   }));
   const note = h("p", { class: "wiz-dim" });
@@ -1333,7 +1376,7 @@ function wizStyle(body) {
   const cards = h("div", { class: "wiz-tpl four" }, STYLES.map(([k, t, desc, slot]) => {
     const look = { ...d, layers: styleLayers(k, d.text, d.color) };
     return h("button", { class: "wiz-tcard" + (d.style === k ? " on" : ""), onclick: () => { d.style = k; d.slot = slot; drawWizard(); } },
-      miniPoster(look), h("b", {}, t), h("span", {}, desc));
+      zoomable(miniPoster(look), look), h("b", {}, t), h("span", {}, desc));
   }));
   body.push(h("h1", {}, "How should it look?"), h("p", {}, "Pick a starting shape. You can move, resize and restyle it later in the Designer."), cards);
 }
