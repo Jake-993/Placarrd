@@ -156,6 +156,8 @@ There are two kinds:
 
   Lists are read again on the schedule you choose (hourly, daily or weekly). If a read fails, the last good copy is used. The preview shows which titles are on Silo and which aren't.
 
+  ![A Trakt list collection](screens/collection-lists.png)
+
 For each collection you choose its libraries (or let Placarrd use the libraries its titles are in), whether it shows on the Collections tab, and whether it hides while nothing matches.
 
 **Rows.** A collection can also get a row on Silo's Home, on its library pages, or both, with its own name and size, and it can be the page's hero banner. The **Rows on Silo** tab lists every row on Home and each library page, Silo's own included, in the order everyone sees. Drag a row (or use the arrows) and the new order is saved on Silo straight away. Silo's own rows can be switched on and off there too. Each profile can still hide or move rows for itself in Silo.
