@@ -2,6 +2,7 @@
 import io, math, random, sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 from fastapi import FastAPI, Form, UploadFile, File, Request
 from fastapi.responses import JSONResponse, Response
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -134,21 +135,46 @@ def libraries(): return {"items": LIBS, "page": {"has_more": False}}
 @app.get("/api/v2/admin/collections")
 def admin_cols(): return {"items": [dict(c, item_count=len(MEMBERS.get(k, []))) for k, c in COLS.items()], "groups": []}
 
+def _as_silo(body: dict) -> dict:
+    # as Silo: management_source/key only stick for its own managed modes; slugs default to the title
+    body = dict(body)
+    if body.get("management_mode") not in ("section", "template_bundle"):
+        body.pop("management_source", None); body.pop("management_key", None)
+    return body
+
+def _new_col(body: dict, **extra):
+    if any(c["title"].casefold() == body["title"].casefold() for c in COLS.values()):
+        return None
+    cid = str(max([int(k) for k in COLS] + [0]) + 1)
+    want = body.get("slug") or re.sub(r"[^a-z0-9]+", "-", body["title"].lower()).strip("-")
+    slug, n, taken = want, 1, {c.get("slug") for c in COLS.values()}
+    while slug in taken:
+        n += 1; slug = f"{want}-{n}"
+    COLS[cid] = {"id": cid, "visibility": "visible", **_as_silo(body), "slug": slug, **extra}
+    return cid
+
+NAME_TAKEN = {"title": "Unprocessable Entity", "detail": "Another collection in Movies already has this name"}
+
 @app.post("/api/v2/admin/collections")
 async def create_col(request: Request):
-    body = await request.json(); cid = str(len(COLS) + 1)
-    COLS[cid] = {"id": cid, "visibility": "visible", **body}; MEMBERS[cid] = []
-    return COLS[cid]
+    cid = _new_col(await request.json())
+    if not cid:
+        return JSONResponse(NAME_TAKEN, status_code=422)
+    MEMBERS[cid] = []
+    return JSONResponse(COLS[cid], status_code=201)
 
 @app.post("/api/v2/admin/collections/import/{kind}")
 async def import_col(kind: str, request: Request):
-    body = await request.json(); cid = str(len(COLS) + 1)
-    COLS[cid] = {"id": cid, "visibility": "visible", "source": kind, **body}; MEMBERS[cid] = ["c00001", "c00002"]
-    return {"collection": COLS[cid]}
+    body = await request.json(); body.pop("slug", None)
+    cid = _new_col(body, source=kind)
+    if not cid:
+        return JSONResponse(NAME_TAKEN, status_code=422)
+    MEMBERS[cid] = ["c00001", "c00002"]
+    return JSONResponse({"collection": COLS[cid]}, status_code=201)
 
 @app.patch("/api/v2/admin/collections/{cid}")
 async def patch_col(cid: str, request: Request):
-    COLS[cid].update(await request.json()); return COLS[cid]
+    COLS[cid].update(_as_silo(await request.json())); return COLS[cid]
 
 @app.delete("/api/v2/admin/collections/{cid}")
 def delete_col(cid: str):
