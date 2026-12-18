@@ -397,3 +397,40 @@ def test_whole_list_limit_counts_placeholders_and_preview_shows_what_makes_it():
     assert res["count"] == 2 and res["placeholders"] == 2 and res["over_limit"] == 2
     members, missing = collections.pick_list(whole, rows, entries)
     assert [e["tmdb_id"] for e in missing] == [2, 4]  # only placeholders that make the cut
+
+
+def test_genre_include_and_exclude():
+    rows = [lang_row("a", "A", "en", tmdb=1, **{"silo.genres": ["Drama"]}), lang_row("b", "B", "en", tmdb=2, **{"silo.genres": ["Horror", "Drama"]}),
+            lang_row("c", "C", "en", tmdb=3), lang_row("d", "D", "en", tmdb=4, **{"silo.genres": ["Comedy"]})]
+    entries = [lists.entry("movie", tmdb=i) for i in (1, 2, 3, 4)] + [lists.entry("movie", tmdb=9, genres=["horror"])]
+    col = collections.normalise(trakt(languages=[], genres={"include": ["Drama", "Comedy"], "exclude": ["Horror"]}))
+    members, missing = collections.pick_list(col, rows, entries)
+    assert [r["content_id"] for r in members] == ["a", "c", "d"]  # C has no genre data: kept
+    assert missing == []  # the list says 9 is horror
+    # the list's genres win over Silo's
+    members, _ = collections.pick_list(col, [lang_row("a", "A", "en", tmdb=1, **{"silo.genres": ["Drama"]})], [lists.entry("movie", tmdb=1, genres=["Science Fiction"])])
+    assert members == []
+
+
+def test_blocklist_this_collection_or_every_one(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import blocklist, main
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    rows = [lang_row(c, c.upper(), "en", tmdb=i) for i, c in ((1, "a"), (2, "b"), (3, "c"))]
+    entries = [lists.entry("movie", tmdb=i, title=f"T{i}") for i in (1, 2, 3, 4)]
+    col = collections.normalise(trakt(languages=[]))
+    c = TestClient(main.app)
+    store.save_config({**store.load_config(), "collections": [trakt()]})
+    assert c.post("/api/blocklist", json={"item": {"content_id": "a", "ids": {"tmdb_id": "1"}, "title": "A"}, "scope": col["id"]}).status_code == 201
+    b = c.post("/api/blocklist", json={"item": {"tmdb_id": 4, "title": "T4"}, "scope": "all"}).json()
+    assert c.post("/api/blocklist", json={"item": {"title": "x"}}).status_code == 400
+    assert c.post("/api/blocklist", json={"item": {"tmdb_id": 5}, "scope": "nope"}).status_code == 404
+    members, missing = collections.pick_list(col, rows, entries)
+    assert [r["content_id"] for r in members] == ["b", "c"] and missing == []
+    other = collections.normalise(trakt(id="other", languages=[]))
+    assert [r["content_id"] for r in collections.pick_list(other, rows, entries)[0]] == ["a", "b", "c"]
+    assert len(c.get("/api/blocklist").json()) == 2
+    c.patch(f"/api/blocklist/{b['id']}", json={"scope": col["id"]})
+    assert [e["tmdb_id"] for e in collections.pick_list(other, rows, entries)[1]] == [4]
+    c.delete(f"/api/blocklist/{b['id']}")
+    assert len(blocklist.load()) == 1
