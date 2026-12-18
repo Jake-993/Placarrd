@@ -665,7 +665,6 @@ input[type=checkbox] { accent-color: var(--accent); }
   .log { padding: 12px 14px; font-size: 11.5px; overflow: visible; }
 
   /* settings: one column, labels above their fields */
-  .settings-grid { grid-template-columns: 1fr; padding: 0 14px 40px; overflow: visible; }
   .set-sec { scroll-margin-top: var(--hdr); }
   .frow { grid-template-columns: 1fr; gap: 4px; margin-bottom: 12px; }
   .frow .hint { grid-column: 1; margin-top: 0; }
