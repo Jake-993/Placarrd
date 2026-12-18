@@ -50,14 +50,14 @@ The designer previews your real library titles using their real data. It tells y
 
 ## Coming soon placeholders
 
-Silo only shows what's on disk, so Placarrd can put a title there before it's out. On each run it looks for **monitored Radarr movies and Sonarr shows with nothing downloaded** that come out within the next 90 days (you can change this). For each one it writes a 2-second "Coming soon" clip (short so it plays to the end instead of landing in Continue Watching) into a placeholder folder:
+Silo only shows what's on disk, so Placarrd can put a title there before it's out. On each run it looks for **monitored Radarr movies and Sonarr shows with nothing downloaded** whose digital release is within the next 90 days (you can change this, and optionally count cinema dates for movies too). For each one it writes a 2-second "Coming soon" clip (short so it plays to the end instead of landing in Continue Watching) into a placeholder folder:
 
 ```
 /placeholders/movies/Title (2027) {tmdb-123}/Title (2027) {tmdb-123} {edition-Coming Soon}.mp4
 /placeholders/tv/Title (2027) {tvdb-456}/Specials/Title S00E01 - Coming Soon.mp4
 ```
 
-Silo matches them by the id in the folder name, so they get the right poster and details. Once Silo has scanned them they're ordinary titles, and the **Coming soon** starter overlay puts *Coming soon · On digital Sun 27 Dec* (or *In cinemas*, *On disc*, *Premieres*) on their posters. You can design your own with the *Is a coming-soon placeholder*, *Days until it comes out* and *How it comes out* rules.
+Silo matches them by the id in the folder name, so they get the right poster and details. Once Silo has scanned them they're ordinary titles, and the **Coming soon** starter overlay puts *Coming soon · On digital Sun 27 Dec* (or *In cinemas*, *Premieres*) on their posters. You can design your own with the *Is a coming-soon placeholder*, *Days until it comes out* and *How it comes out* rules.
 
 When Radarr or Sonarr has the real file, the placeholder folder is deleted and Silo drops it at its next library scan. Placarrd only ever deletes folders it made itself (each has a `.placarrd-placeholder` marker), and if Radarr or Sonarr can't be reached it leaves the existing placeholders alone.
 
