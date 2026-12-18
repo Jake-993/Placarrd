@@ -79,6 +79,16 @@ with sync_playwright() as p:
     pg.click(".tabs button[data-view=settings]"); settle(300)
     expect(path() == "/settings", "Settings tab → /settings")
 
+    # collections
+    pg.click(".tabs button[data-view=collections]"); settle()
+    expect(path().startswith("/collections"), f"Collections tab → /collections ({path()})")
+    if pg.evaluate("cols().length") > 1:
+        slug = pg.evaluate("colSlug(cols()[1])")
+        pg.click("#colList li >> nth=1"); settle(400)
+        expect(path() == f"/collections/{slug}", f"picking a collection changes the address ({path()})")
+        pg.reload(); settle(2000)
+        expect(view() == "view-collections" and pg.evaluate("colSlug(curCol())") == slug, "refresh keeps the collection")
+
     # in-app links don't reload the page
     pg.evaluate("window.__alive = 1")
     pg.evaluate("document.querySelector('#runningChip').style.display=''"); pg.click("#runningChip"); settle()
