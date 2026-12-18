@@ -1154,7 +1154,13 @@ async function poll() {
   if (r.running) pollT = setTimeout(poll, 1200);
 }
 
-/* ------------------------------------------------------------- settings */
+/* ------------------------------------------------------------- settings
+   Settings is a list of pages in groups, shown as a sidebar. To add a page, add an entry to
+   settingsPages():
+     { key, group, label, about, sections: () => [card(...), ...], status?: () => "ok"|"bad"|"on"|"off"|"new" }
+   key is its address (/settings/<key>). group puts it under a heading in the sidebar; a new
+   group appears in GROUP_ORDER's place, or at the end. Each section is a card() of field() rows. */
+const GROUP_ORDER = ["General", "Connections", "Automation", "System"];
 function field(obj, key, lab, type = "text", hint) {
   let i;
   if (type === "bool") {
@@ -1167,6 +1173,7 @@ function field(obj, key, lab, type = "text", hint) {
   }
   return [h("label", { class: "frow" }, h("span", {}, lab), i), hint ? h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, hint)) : null];
 }
+const note = (...kids) => h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, ...kids));
 function testBtn(key) {
   const res = h("span", { class: "res" });
   const b = h("button", { class: "btn ghost", onclick: async () => {
@@ -1176,37 +1183,154 @@ function testBtn(key) {
   } }, "Save and test");
   return h("div", { class: "frow test-row" }, h("span"), h("div", { style: "display:flex;gap:10px;align-items:center" }, b, res));
 }
+/* a card on a settings page. toggle: [obj, key] gives it an on/off switch that greys out its rows */
+function card(title, opts = {}, ...rows) {
+  const t = opts.toggle;
+  const on = t ? !!t[0][t[1]] : true;
+  const sw = t ? h("button", { class: "switch" + (on ? " on" : ""), title: on ? "On" : "Off",
+    onclick: () => { t[0][t[1]] = !on; markDirty(); drawSettings(); } }) : null;
+  return h("div", { class: "set-sec" + (on ? "" : " disabled"), "data-card": opts.key || null },
+    h("h2", { class: "src-head" }, title, sw),
+    opts.about ? h("p", { class: "about" }, opts.about) : null,
+    ...rows.flat(Infinity).filter(Boolean));
+}
+function sourceSections(s) {
+  const conf = S.cfg.sources[s.key] ||= { enabled: false };
+  return [card(s.name, { toggle: [conf, "enabled"] },
+    s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
+    s.help ? note(s.help) : null,
+    testBtn(s.key)),
+    s.key === "placeholders" ? card("On Silo now", {}, placeholderList()) : null];
+}
+function settingsPages() {
+  const c = S.cfg;
+  const conn = (k) => () => k !== "silo" && !c.sources[k]?.enabled ? "off" : S.conn?.[k] ? (S.conn[k].ok ? "ok" : "bad") : "on";
+  const pages = [
+    { key: "general", group: "General", label: "General", about: "Basics that apply everywhere.",
+      sections: () => [
+        card("Time zone", {}, field(c, "timezone", "Time zone", "text", "IANA name, e.g. Europe/London. Day counts such as “in 3 days” flip at midnight here.")),
+        card("Setup", { about: "Walks through connecting Silo and your services, the schedule and your first overlays. Nothing you've made is lost." },
+          h("div", { class: "frow" }, h("span"), h("div", {}, h("button", { class: "btn ghost", onclick: async () => { if (S.dirty) await save(); openWizard(); } }, "Run the setup wizard again"))),
+          note("Settings are saved to ", h("span", { class: "mono" }, "/data/config.json"), ".")),
+      ] },
+    { key: "silo", group: "Connections", label: "Silo", status: conn("silo"), about: "Where posters are read from and uploaded to.",
+      sections: () => [card("Silo", { about: "Needs an admin API key." },
+        field(c.silo, "url", "Address", "text", "e.g. http://192.168.1.20:8090"),
+        field(c.silo, "api_key", "API key", "secret"),
+        field(c.silo, "series", "Shows", "bool"), field(c.silo, "movies", "Movies", "bool"),
+        field(c.silo, "library_id", "Library ID", "text", "Optional. Empty means every library."),
+        testBtn("silo")),
+        card("Advanced", { about: "Only change these if Silo sits behind a proxy that expects something different." },
+          field(c.silo, "auth_header", "Auth header"), field(c.silo, "auth_prefix", "Auth prefix", "text", "Defaults: Authorization / “Bearer ”."))] },
+    ...S.meta.sources.map((s) => ({
+      key: s.key, group: s.group || (s.key === "placeholders" ? "Automation" : "Connections"),
+      label: s.key === "placeholders" ? "Coming soon" : s.name, about: s.about, status: conn(s.key), sections: () => sourceSections(s) })),
+    { key: "schedule", group: "Automation", label: "Schedule", about: "When Placarrd checks your library and updates posters on its own.",
+      sections: () => [card("Runs", { toggle: [c.schedule, "enabled"] },
+        field(c.schedule, "time", "Daily run at", "time"),
+        field(c.schedule, "every_hours", "Also check every", "number", "Hours. 0 turns it off. Unchanged posters are never re-uploaded."),
+        c.schedule.armed ? null : note("Automatic runs start after you press Apply to Silo for the first time, so nothing is uploaded before you've checked the designs."))] },
+    { key: "webhooks", group: "Automation", label: "Webhooks", status: () => (c.webhooks?.enabled ? "on" : "off"),
+      about: "Update a title the moment Sonarr or Radarr changes it.", sections: () => [webhookSettings()] },
+    { key: "api", group: "System", label: "API", about: "Let other programs drive Placarrd through its REST API.", sections: () => [apiSettings()] },
+    { key: "updates", group: "System", label: "Updates", status: () => (S.updates?.update_available ? "new" : null),
+      about: "The version you're running, and whether there's a newer one.", sections: updateSections },
+  ];
+  // order within a group: as listed above, except the coming-soon page sits after Schedule and Webhooks
+  return pages.sort((a, b) => (GROUP_ORDER.indexOf(a.group) + 99) % 99 - (GROUP_ORDER.indexOf(b.group) + 99) % 99
+    || (a.key === "placeholders") - (b.key === "placeholders"));
+}
+const settingsPage = (key) => { const ps = settingsPages(); return ps.find((p) => p.key === key) || ps[0]; };
+function settingsNav(page) {
+  const pages = settingsPages();
+  const groups = [...new Set(pages.map((p) => p.group))];
+  const tips = { ok: "Connected", bad: "Not connecting", on: "On", off: "Off", new: "Update available" };
+  return h("nav", { class: "set-nav" },
+    groups.map((gr) => h("div", { class: "set-group" }, h("div", { class: "set-glabel" }, gr),
+      pages.filter((p) => p.group === gr).map((p) => {
+        const st = p.status?.();
+        return h("a", { href: `/settings/${p.key}`, class: "set-link" + (p.key === page.key ? " on" : ""), "data-page": p.key },
+          h("span", {}, p.label), st ? h("i", { class: "dot " + st, title: tips[st] }) : null);
+      }))),
+    h("a", { class: "set-ver", href: "/settings/updates" }, versionLabel()));
+}
+function drawSettingsNav() {
+  const nav = $("#settings .set-nav");
+  if (nav) nav.replaceWith(settingsNav(settingsPage(S.setSec)));
+}
 function drawSettings() {
   const g = $("#settings");
-  g.innerHTML = "";
-  const c = S.cfg;
-  g.append(h("div", { class: "set-sec" }, h("button", { class: "btn ghost", onclick: async () => { if (S.dirty) await save(); openWizard(); } }, "Run the setup wizard again")));
-  g.append(h("div", { class: "set-sec", "data-sec": "silo" }, h("h2", {}, "Silo"),
-    h("p", { class: "about" }, "Where posters are read from and uploaded to. Needs an admin API key."),
-    field(c.silo, "url", "Address", "text", "e.g. http://192.168.1.20:8090"),
-    field(c.silo, "api_key", "API key", "secret"),
-    field(c.silo, "series", "Shows", "bool"), field(c.silo, "movies", "Movies", "bool"),
-    field(c.silo, "library_id", "Library ID", "text", "Optional. Empty means every library."),
-    field(c.silo, "auth_header", "Auth header"), field(c.silo, "auth_prefix", "Auth prefix", "text", "Defaults: Authorization / “Bearer ”."),
-    testBtn("silo")));
-  for (const s of S.meta.sources) {
-    const conf = c.sources[s.key] ||= { enabled: false };
-    const secEl = h("div", { class: "set-sec" + (conf.enabled ? "" : " disabled"), "data-sec": s.key });
-    const sw = h("button", { class: "switch" + (conf.enabled ? " on" : ""), onclick: () => { conf.enabled = !conf.enabled; markDirty(); drawSettings(); } });
-    secEl.append(...[h("h2", { class: "src-head" }, s.name, sw), h("p", { class: "about" }, s.about),
-      s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
-      s.key === "placeholders" ? h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, s.help)) : null,
-      testBtn(s.key), s.key === "placeholders" ? placeholderList() : null].flat(Infinity).filter(Boolean));
-    g.append(secEl);
+  const page = settingsPage(S.setSec);
+  const scroll = $(".set-main", g)?.scrollTop || 0, same = g.dataset.page === page.key;
+  g.dataset.page = page.key;
+  const main = h("div", { class: "set-main" }, h("div", { class: "set-page", "data-sec": page.key },
+    h("header", { class: "set-head" }, h("div", { class: "set-crumb" }, page.group), h("h1", {}, page.label), page.about ? h("p", {}, page.about) : null),
+    page.sections()));
+  g.replaceChildren(settingsNav(page), main);
+  if (same) main.scrollTop = scroll;
+}
+function versionLabel() {
+  const v = S.version;
+  if (!v) return "";
+  return [`Placarrd ${v.version}`, v.short_commit ? h("span", { class: "mono" }, ` · ${v.short_commit}`) : null];
+}
+
+/* ---- updates */
+async function checkUpdates(force) {
+  try { S.updates = await api(`/api/updates${force ? "?force=true" : ""}`); }
+  catch (e) { S.updates = { error: e.message, summary: "Couldn't check for updates." }; }
+  const chip = $("#updateChip");
+  chip.style.display = S.updates.update_available ? "" : "none";
+  chip.title = S.updates.summary || "";
+  return S.updates;
+}
+function updateSections() {
+  const v = S.version || {}, u = S.updates;
+  const fmt = (t) => t ? new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+  const built = { release: "Release image", main: "Built from the main branch", dev: "Running from source" }[v.channel] || "";
+  const res = h("div", { class: "upd-res" });
+  const draw = () => {
+    if (!S.updates) { res.replaceChildren(h("span", { class: "hint" }, "Not checked yet.")); return; }
+    const u = S.updates;
+    const when = u.checked_at ? `Checked ${new Date(u.checked_at * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : "";
+    res.replaceChildren(
+      h("div", { class: "upd-sum " + (u.error ? "bad" : u.update_available ? "new" : "ok") }, u.error || u.summary),
+      when ? h("div", { class: "hint" }, when) : null);
+  };
+  draw();
+  const btn = h("button", { class: "btn", onclick: async () => {
+    btn.disabled = true; btn.textContent = "Checking…";
+    await checkUpdates(true);
+    btn.disabled = false; btn.textContent = "Check for updates";
+    drawSettings();
+  } }, "Check for updates");
+  const out = [card("Version", {},
+    h("div", { class: "upd-ver" }, h("b", {}, v.version || "?"), h("span", {}, [built, v.short_commit ? ` · ${v.short_commit}` : "", v.built ? ` · ${fmt(v.built)}` : ""].join(""))),
+    h("div", { class: "upd-row" }, btn, res))];
+  if (u && u.update_available) {
+    const changes = u.main?.behind_by ? u.main.changes : null;
+    const rel = u.latest_release;
+    const cmd = "docker compose pull && docker compose up -d";
+    const copy = h("button", { class: "btn ghost", onclick: async () => {
+      try { await navigator.clipboard.writeText(cmd); toast("Copied"); } catch { toast("Select the command and copy it", true); }
+    } }, "Copy");
+    out.push(card("What's new", {},
+      changes ? h("ul", { class: "upd-list" }, changes.map((c) => h("li", {}, h("span", { class: "mono" }, c.pr ? `#${c.pr}` : c.sha), " ", c.message)))
+        : rel ? h("pre", { class: "upd-notes" }, rel.notes || "No notes for this release.") : null,
+      h("div", { class: "upd-links" }, changes && u.main.url ? h("a", { href: u.main.url, target: "_blank", rel: "noopener" }, "See every change on GitHub")
+        : rel?.url ? h("a", { href: rel.url, target: "_blank", rel: "noopener" }, `Release ${rel.version} on GitHub`) : null)),
+      card("How to update", { about: "Placarrd runs in Docker, so an update is a new image. Your settings, overlays and poster backups live in /data and carry over." },
+        h("div", { class: "copy-row" }, h("input", { type: "text", readonly: true, value: cmd, class: "mono", onfocus: (e) => e.target.select() }), copy),
+        h("p", { class: "hint upd-hint" }, "Run it in the folder with your docker-compose.yml. In Portainer, open the stack and use Pull and redeploy.")));
+  } else if (u && u.latest_release) {
+    out.push(card("Latest release", {}, h("div", { class: "upd-links" },
+      h("a", { href: u.latest_release.url, target: "_blank", rel: "noopener" }, `${u.latest_release.name || u.latest_release.version}`),
+      u.latest_release.published ? ` · ${fmt(u.latest_release.published)}` : "")));
   }
-  g.append(h("div", { class: "set-sec", "data-sec": "schedule" }, h("h2", {}, "Schedule"),
-    field(c, "timezone", "Time zone", "text", "IANA name, e.g. Europe/London. Day counts flip at midnight here."),
-    field(c.schedule, "time", "Daily run at", "time"),
-    field(c.schedule, "every_hours", "Also check every", "number", "Hours. 0 turns it off. Unchanged posters are never re-uploaded."),
-    field(c.schedule, "enabled", "Run automatically", "bool"),
-    c.schedule.armed ? null : h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, "Automatic runs start after you press Apply to Silo for the first time, so nothing is uploaded before you've checked the designs."))));
-  g.append(webhookSettings());
-  g.append(apiSettings());
+  S.cfg.updates ||= { auto_check: true };
+  out.push(card("Automatic checks", { toggle: [S.cfg.updates, "auto_check"],
+    about: "Check GitHub for a newer version when Placarrd opens, at most every 6 hours, and show Update available at the top. Nothing is downloaded or installed on its own." }));
+  return out;
 }
 function apiSettings() {
   // the public REST API (/api/v1) for Home Assistant, n8n, Homepage, scripts and other *arr tools
@@ -1308,6 +1432,8 @@ function placeholderList() {
 async function checkConn() {
   const r = await api("/api/check").catch(() => ({}));
   const names = { silo: "Silo", ...Object.fromEntries(S.meta.sources.map((s) => [s.key, s.name])) };
+  S.conn = r;
+  if (S.view === "settings" && !W.el) $$("#settings .set-link .dot").length && drawSettingsNav();
   $("#setup").style.display = r.silo && r.silo.ok ? "none" : "";
   $("#conn").innerHTML = Object.entries(r).map(([k, v]) => `<span class="${v.ok ? "ok" : "bad"}" title="${esc((names[k] || k) + ": " + (v.ok ? "connected" : v.error || "not connected"))}">${names[k] || k}</span>`).join("");
 }
@@ -1787,7 +1913,7 @@ function currentPath() {
     if ($("#libFilter").value !== "active") q.set("show", $("#libFilter").value);
     return `/library${S.libSel ? "/" + enc(S.libSel) : ""}${q.toString() ? "?" + q : ""}`;
   }
-  if (v === "settings") return `/settings${S.setSec ? "/" + enc(S.setSec) : ""}`;
+  if (v === "settings") return `/settings/${enc(settingsPage(S.setSec).key)}`;
   if (v === "collections") {
     if (C.tab === "rows") return `/collections/rows/${enc(C.rowsScope || "home")}`;
     const c = curCol(); return `/collections${c ? "/" + enc(colSlug(c)) : ""}`;
@@ -1798,7 +1924,8 @@ function currentPath() {
 function syncUrl(push) {
   if (!S.ready || S.routing) return;
   const p = currentPath();
-  const what = W.el ? "Setup" : S.view === "designer" ? cur().name : VIEW_TITLES[S.view];
+  const what = W.el ? "Setup" : S.view === "designer" ? cur().name
+    : S.view === "settings" ? `${settingsPage(S.setSec).label} · Settings` : VIEW_TITLES[S.view];
   document.title = `${what} · Placarrd`;
   if (p === location.pathname + location.search) return;
   history[push ? "pushState" : "replaceState"](null, "", p);
@@ -1851,12 +1978,10 @@ async function applyRoute() {
   }
 }
 function showSection(key) {
-  const el = $(`#settings [data-sec="${CSS.escape(key)}"]`);
+  // an address can name a page (/settings/sonarr) or, on older links, a card on one
+  const el = $(`#settings [data-sec="${CSS.escape(key)}"]`) || $(`#settings [data-card="${CSS.escape(key)}"]`);
   if (!el) return;
-  requestAnimationFrame(() => {
-    el.scrollIntoView({ block: "start" });
-    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
-  });
+  requestAnimationFrame(() => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
 }
 
 /* ------------------------------------------------------------------ app */
@@ -1885,17 +2010,17 @@ function show(view) {
   $$(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + view));
   if (view === "library") loadLibrary();
   if (view === "activity") poll();
-  if (view === "settings") { drawSettings(); if (S.setSec) showSection(S.setSec); }
+  if (view === "settings") { drawSettings(); showSection(settingsPage(S.setSec).key); }
   if (view === "designer") requestAnimationFrame(drawUI);
   if (view === "collections") openCollections();
 }
 
 async function init() {
-  [S.cfg, S.meta] = await Promise.all([api("/api/config"), api("/api/meta")]);
+  [S.cfg, S.meta, S.version] = await Promise.all([api("/api/config"), api("/api/meta"), api("/api/version").catch(() => null)]);
   S.ovId = S.cfg.overlays[0].id;
   await Promise.all(["600 20px PInter", "800 20px PInter", "900 20px PInter", "700 20px PNarrow"].map((f) => document.fonts.load(f)));
 
-  $$(".tabs button").forEach((b) => (b.onclick = () => { if (b.dataset.view === "settings") S.setSec = null; show(b.dataset.view); }));
+  $$(".tabs button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
   $$(".side-tabs button").forEach((b) => (b.onclick = () => { setSide(b.dataset.side); syncUrl(true); }));
   $("#saveBtn").onclick = save;
   $("#source").onchange = (e) => { S.pickedSource = true; setSource(e.target.value); };
@@ -1919,11 +2044,6 @@ async function init() {
   $("#libRefresh").onclick = () => loadLibrary(true);
   $("#libSearch").oninput = () => { drawLibrary(); syncUrl(false); };
   $("#libFilter").onchange = () => { drawLibrary(); syncUrl(false); };
-  // remember which settings section you're working in, so a refresh comes back to it
-  $("#settings").addEventListener("focusin", (e) => {
-    const sec = e.target.closest("[data-sec]");
-    if (sec && sec.dataset.sec !== S.setSec) { S.setSec = sec.dataset.sec; syncUrl(false); }
-  });
   // links inside the app change the page without reloading it
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a[href^='/']:not([download])");
@@ -1960,6 +2080,7 @@ async function init() {
   loadAssets();
   await loadSources();
   checkConn();
+  if (S.cfg.updates?.auto_check !== false) checkUpdates(false).then(() => S.view === "settings" && !W.el && drawSettingsNav());
   // not set up yet: the wizard comes first, wherever the link pointed
   const inSetup = location.pathname.startsWith("/setup/");
   if (!S.cfg.setup_done && !inSetup) history.replaceState(null, "", "/setup/welcome");

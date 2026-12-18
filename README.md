@@ -77,7 +77,7 @@ Placeholders don't count as *New on Silo*. Turning the feature off removes them 
 
 Scheduled runs catch everything eventually. With webhooks, Sonarr and Radarr tell Placarrd the moment a file is imported, upgraded, renamed or deleted, and **only that show or movie** is updated: Placarrd asks Sonarr or Radarr about that one title, re-checks its overlays and uploads its poster if something changed (a *4K* badge after an upgrade, *New episode* after an import). An import also removes that title's coming-soon placeholder at once. Nothing else in your library is read or touched.
 
-To set it up, open **Settings → Sonarr and Radarr webhooks** in Placarrd and copy the Sonarr and Radarr addresses. They look like this:
+To set it up, open **Settings → Webhooks** in Placarrd and copy the Sonarr and Radarr addresses. They look like this:
 
 ```
 http://<placarrd-host>:7272/api/webhook/sonarr?token=…
@@ -206,18 +206,22 @@ docker compose up -d
 
 In Portainer, open the stack, choose **Pull and redeploy** and turn on **Re-pull image**. Your settings and backups in `/data` are kept.
 
+**Versions and update checks.** **Settings → Updates** shows the version you're running and the commit it was built from, and **Check for updates** asks GitHub whether there's anything newer. A `:latest` image follows the main branch, so it lists the changes merged since your build; a version-tagged image (`:1.1.0`) compares itself with the latest release. By default Placarrd checks when it opens (at most every 6 hours) and shows **Update available** at the top; turn **Automatic checks** off to stop it contacting GitHub. Nothing is ever installed on its own. The API has the same answers at `GET /api/v1/version` and `GET /api/v1/updates`. How releases are cut is in [RELEASING.md](RELEASING.md).
+
 **Login.** By default the web UI is open to anyone who can reach it. To require a login, set `PLACARRD_USERNAME` and `PLACARRD_PASSWORD`. You should do this if the port is reachable from outside your home network.
 
 ## Things to know
 
 - **Uploading a poster locks it in Silo.** That's how Silo treats manual artwork. While Placarrd manages a show, change its artwork in Placarrd rather than in Silo. If you change it in Silo anyway, run **Restore all** first so Placarrd's backups stay correct.
-- Every page has its own address, so refreshing keeps you where you are and you can link straight to a page: `/designer/leaving-soon` (an overlay, by name; add `/design` for its Design tab), `/library/<title id>`, `/activity`, `/settings/sonarr` (any section: `silo`, a service, `schedule`, `api`) and `/setup/silo` (a setup step).
+- Every page has its own address, so refreshing keeps you where you are and you can link straight to a page: `/designer/leaving-soon` (an overlay, by name; add `/design` for its Design tab), `/library/<title id>`, `/activity`, `/settings/sonarr` (any settings page: `general`, `silo`, a service, `schedule`, `webhooks`, `api`, `updates`) and `/setup/silo` (a setup step).
 - Everything lives in `/data`: `config.json`, `state.json`, `labels.json`, `originals/`. Keep that volume.
 - Silo's API is young. If your build uses a different auth header for API keys, set **Auth header** and **Auth prefix** in Settings.
 - Tautulli only sees Plex. If you watch on Silo, use Tracearr for watch stats, since it monitors Silo directly.
 - The Maintainerr and Tracearr readers handle a few response shapes, because neither documents its full format publicly. If **Save and test** connects but reports 0 titles, open an issue with a sample response.
 
 ## Development
+
+Pull requests describe their change in a new file in [`changelog.d/`](changelog.d/README.md) rather than editing `CHANGELOG.md`; releases fold those in ([RELEASING.md](RELEASING.md)).
 
 ```bash
 pip install -r requirements.txt
