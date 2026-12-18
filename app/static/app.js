@@ -1433,21 +1433,45 @@ function webhookSettings() {
   return secEl;
 }
 function placeholderList() {
-  // what's on Silo as a placeholder right now, and a way to take them all down
-  const box = h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, "Loading placeholders…"));
+  // what's on Silo as a placeholder right now: a dense table, the first 10 rows until "Show all"
+  const SHOW = 10;
+  const box = h("div", { class: "ph-list" }, h("div", { class: "hint" }, "Loading placeholders…"));
+  const RELEASE = { cinema: "In cinemas", digital: "On digital", physical: "On disc", premiere: "Premieres" };
+  const day = 864e5, today = new Date(new Date().toDateString());
+  const date = (r) => r.release ? new Date(r.release).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+  const until = (r) => {
+    if (!r.release) return "";
+    const n = Math.round((new Date(new Date(r.release).toDateString()) - today) / day);
+    return n < 0 ? "out" : n === 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`;
+  };
   api("/api/placeholders").then((rows) => {
-    const when = (r) => r.release ? new Date(r.release).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "out now";
-    const list = h("div", { class: "hint" }, rows.length
-      ? [h("div", {}, `${rows.length} on Silo now: `), h("div", {}, rows.slice(0, 12).map((r) => `${r.title}${r.year ? ` (${r.year})` : ""}, ${when(r)}`).join(" · ") + (rows.length > 12 ? ` · +${rows.length - 12} more` : ""))]
-      : "None made yet. They're added on the next run (after your first Apply to Silo).");
-    const rm = rows.length ? h("button", { class: "btn ghost", style: "margin-top:8px", onclick: async () => {
+    if (!rows.length) { box.replaceChildren(h("div", { class: "hint" }, "None made yet. They're added on the next run (after your first Apply to Silo).")); return; }
+    let all = false;
+    const body = h("tbody");
+    const more = h("button", { class: "tool ph-more", type: "button" });
+    const draw = () => {
+      body.replaceChildren(...(all ? rows : rows.slice(0, SHOW)).map((r) => h("tr", {},
+        h("td", { class: "ph-title", title: r.title || "" }, r.title || "Untitled", r.year ? h("span", { class: "yr" }, r.year) : null,
+          r.reason ? h("span", { class: "ph-why" }, r.reason) : null),
+        h("td", { class: "ph-kind" }, r.kind === "movie" ? "Movie" : "Show"),
+        h("td", { class: "ph-type" }, RELEASE[r.release_type] || (r.release ? "Out" : "Not in library")),
+        h("td", { class: "ph-date" }, date(r), r.release ? h("span", {}, until(r)) : null))));
+      more.textContent = all ? "Show fewer" : `Show all ${rows.length}`;
+      more.style.display = rows.length > SHOW ? "" : "none";
+    };
+    more.onclick = () => { all = !all; draw(); };
+    draw();
+    const rm = h("button", { class: "btn ghost", type: "button", onclick: async () => {
       if (!confirm(`Delete all ${rows.length} placeholder folders? Turn placeholders off first if you don't want them made again on the next run.`)) return;
       const r = await api("/api/placeholders/remove", { method: "POST" }).catch((e) => ({ ok: false, detail: e.message }));
       toast(r.ok ? `Removed ${r.removed} placeholders` : "Couldn't remove them: " + r.detail, !r.ok);
       drawSettings();
-    } }, "Remove all placeholders") : null;
-    box.replaceChildren(h("span"), h("div", {}, list, rm));
-  }).catch(() => box.remove());
+    } }, "Remove all placeholders");
+    box.replaceChildren(
+      h("div", { class: "ph-bar" }, h("span", {}, h("b", {}, String(rows.length)), ` placeholder${rows.length === 1 ? "" : "s"} on Silo, soonest first`), rm),
+      h("table", { class: "ph-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Title"), h("th", {}, "Type"), h("th", {}, "Release"), h("th", {}, "Date"))), body),
+      more);
+  }).catch(() => box.replaceChildren(h("div", { class: "hint" }, "Couldn't load the placeholders.")));
   return box;
 }
 async function checkConn() {
