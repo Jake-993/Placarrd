@@ -10,7 +10,7 @@ Everything Placarrd's pages do is also available to other programs through a RES
 | Overlays | List, add, change, switch on or off, reorder, delete, preview on any poster, export and import |
 | Library | List and search titles (by kind, overlay, label, TMDB/TVDB/IMDb id), read every field, get the clean or previewed poster, refresh one title now |
 | Labels | Put a label on a title, with optional text and expiry, by Silo id or TMDB/TVDB/IMDb id |
-| Runs | Start a run or dry run, follow its progress and log, restore every original poster |
+| Runs | Start a run or dry run (everything, only Movies or Shows with `kind`, or one overlay with `overlay`), follow its progress, time left and log, restore every original poster |
 | Settings | Read and change Silo, schedule, webhook and service settings |
 | Placeholders, webhooks, images | List and remove placeholders, get the webhook addresses and recent events, upload and delete images |
 | Collections | List, add, change, delete, preview and sync collections |

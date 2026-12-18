@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
+from typing import Literal, Optional
 
 from . import collections, collections_api, engine, languages, lists, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
@@ -506,19 +507,25 @@ async def import_overlays(request: Request):
 class RunReq(BaseModel):
     dry: bool = False
     force: bool = False
+    kind: Optional[Literal["movie", "series"]] = None  # only Movies or only Shows
+    overlay: Optional[str] = None  # only the titles one overlay touches (its id)
 
 
 @app.post("/api/run")
 def start_run(req: RunReq, bg: BackgroundTasks):
     if engine.RUN["running"]:
         raise HTTPException(409, "already running")
+    if req.kind and not store.load_config()["silo"].get("movies" if req.kind == "movie" else "series", True):
+        raise HTTPException(400, f"{engine.KIND_NAMES[req.kind]} are switched off in Settings")
+    if req.overlay and not any(o["id"] == req.overlay for o in store.load_config()["overlays"]):
+        raise HTTPException(404, "No overlay with that id")
     _mark_stale()
     if not req.dry:
         cfg = store.load_config()
         if not cfg["schedule"].get("armed"):
             cfg["schedule"]["armed"] = True  # first real apply: the schedule may take over from here
             store.save_config(cfg)
-    bg.add_task(engine.run, req.dry, req.force, 120)
+    bg.add_task(engine.run, req.dry, req.force, 120, req.kind, req.overlay)
     return {"ok": True}
 
 
