@@ -84,7 +84,8 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
     if type == "movie":
         rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": 2021 + i % 5,
                  "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?sig=x",
-                 "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6])} for i, m in enumerate(MOVIES)]
+                 "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6]), "library_ids": ["films"],
+                 "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6]} for i, m in enumerate(MOVIES)]
     else:
         rows = [{"content_id": f"c{i:05d}", "type": "series", "title": s[0], "year": 2019 + i % 6,
                  "tvdb_id": 1000 + i, "tmdb_id": 3000 + i, "poster_url": f"/art/c{i:05d}.jpg?sig=x", "library_ids": ["tv"],
@@ -108,6 +109,53 @@ async def upload(cid: str, type: str = Form(...), image: UploadFile = File(...))
 
 # watch state, for placeholder play clearing
 UNWATCHED = []
+
+LIBS = [{"id": "tv", "name": "Shows", "type": "series"}, {"id": "films", "name": "Movies", "type": "movie"}]
+COLS, MEMBERS = {}, {}
+
+@app.get("/api/v2/libraries")
+def libraries(): return {"items": LIBS, "page": {"has_more": False}}
+
+@app.get("/api/v2/admin/collections")
+def admin_cols(): return {"items": [dict(c, item_count=len(MEMBERS.get(k, []))) for k, c in COLS.items()], "groups": []}
+
+@app.post("/api/v2/admin/collections")
+async def create_col(request: Request):
+    body = await request.json(); cid = str(len(COLS) + 1)
+    COLS[cid] = {"id": cid, "visibility": "visible", **body}; MEMBERS[cid] = []
+    return COLS[cid]
+
+@app.post("/api/v2/admin/collections/import/{kind}")
+async def import_col(kind: str, request: Request):
+    body = await request.json(); cid = str(len(COLS) + 1)
+    COLS[cid] = {"id": cid, "visibility": "visible", "source": kind, **body}; MEMBERS[cid] = ["c00001", "c00002"]
+    return {"collection": COLS[cid]}
+
+@app.patch("/api/v2/admin/collections/{cid}")
+async def patch_col(cid: str, request: Request):
+    COLS[cid].update(await request.json()); return COLS[cid]
+
+@app.delete("/api/v2/admin/collections/{cid}")
+def delete_col(cid: str):
+    COLS.pop(cid, None); MEMBERS.pop(cid, None); return Response(status_code=204)
+
+@app.get("/api/v2/admin/collections/{cid}/items")
+def col_items(cid: str, limit: int = 50, cursor: str | None = None):
+    return {"items": [{"collection_id": cid, "media_item_id": m, "position": i} for i, m in enumerate(MEMBERS[cid])], "page": {"has_more": False}}
+
+@app.put("/api/v2/admin/collections/{cid}/items/order")
+async def order_col(cid: str, request: Request):
+    MEMBERS[cid] = (await request.json())["ordered_ids"]; return {"ok": True}
+
+@app.put("/api/v2/admin/collections/{cid}/items/{item}")
+def add_item(cid: str, item: str):
+    if item not in MEMBERS[cid]: MEMBERS[cid].append(item)
+    return Response(status_code=204)
+
+@app.delete("/api/v2/admin/collections/{cid}/items/{item}")
+def del_item(cid: str, item: str):
+    if item in MEMBERS[cid]: MEMBERS[cid].remove(item)
+    return Response(status_code=204)
 
 @app.get("/api/v2/profiles")
 def profiles(): return {"items": [{"id": "p1", "name": "Main"}]}
