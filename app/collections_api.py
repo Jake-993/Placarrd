@@ -7,9 +7,10 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 
-from . import collections, engine, posters, store
+from . import blocklist, collections, engine, posters, store
 
 router = APIRouter(prefix="/collections", tags=["Collections"])
+block_router = APIRouter(prefix="/blocklist", tags=["Blocklist"])
 
 
 def _main():
@@ -68,7 +69,7 @@ class PreviewReq(BaseModel):
 
 
 def _item(r: dict) -> dict:
-    return {"content_id": r["content_id"], "title": r["title"], "year": r["year"], "kind": r["kind"]}
+    return {"content_id": r["content_id"], "title": r["title"], "year": r["year"], "kind": r["kind"], "ids": r.get("ids") or {}}
 
 
 @router.post("/preview", summary="Titles a collection would hold today, without saving it",
@@ -292,6 +293,7 @@ def delete_collection(cid: str):
         raise HTTPException(404, "No such collection")
     _save([c for c in cols if c["id"] != cid])
     posters.remove_custom(cid)
+    blocklist.drop_collection(cid)
     return {"ok": True}
 
 
@@ -343,3 +345,55 @@ def titles(cid: str):
 def sync_one(cid: str, bg: BackgroundTasks, req: SyncReq | None = None):
     get_collection(cid)
     return _start_sync(bool(req and req.dry), bg)
+
+
+# ---------------------------------------------------------------- blocklist
+class BlockReq(BaseModel):
+    item: dict
+    scope: str = "all"
+
+
+class BlockScope(BaseModel):
+    scope: str
+
+
+def _scope_ok(scope: str) -> str:
+    scope = str(scope or "all")
+    if scope != "all" and not any(c["id"] == scope for c in store.load_config().get("collections") or []):
+        raise HTTPException(404, "No such collection")
+    return scope
+
+
+@block_router.get("", summary="Titles kept out of collections",
+                  description="scope is \"all\" (every collection) or a collection id.")
+def list_blocked():
+    return blocklist.load()
+
+
+@block_router.post("", status_code=201, summary="Keep a title out of one collection or every collection",
+                   description="item: a title as the previews give it (content_id, tmdb_id, tvdb_id, imdb_id, title, year, kind; "
+                               "any one id will do). scope: \"all\" or a collection id. Applies from the next sync.")
+def block(req: BlockReq):
+    try:
+        got = blocklist.add(req.item, _scope_ok(req.scope))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _main()._mark_stale()
+    return got
+
+
+@block_router.patch("/{bid}", summary="Change whether a blocked title is kept out of one collection or every one")
+def rescope(bid: str, req: BlockScope):
+    got = blocklist.update(bid, _scope_ok(req.scope))
+    if not got:
+        raise HTTPException(404, "Not on the blocklist")
+    _main()._mark_stale()
+    return got
+
+
+@block_router.delete("/{bid}", summary="Let a title back in")
+def unblock(bid: str):
+    if not blocklist.remove(bid):
+        raise HTTPException(404, "Not on the blocklist")
+    _main()._mark_stale()
+    return {"ok": True}

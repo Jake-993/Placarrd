@@ -50,15 +50,38 @@ function fnv(text) {  // the same as collections.fnv in Python: a daily shuffle 
 }
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const langOk = (col, lang) => !(col.languages || []).length || !lang || col.languages.includes(lang) !== (col.languages_mode === "not");
+const slugG = (g) => String(g).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/* true / false, or null when the title's genres aren't known (it passes, as with language) */
+function genreOk(col, genres) {
+  const inc = new Set((col.genres?.include || []).map(slugG)), exc = new Set((col.genres?.exclude || []).map(slugG));
+  if (!inc.size && !exc.size) return true;
+  const have = (Array.isArray(genres) ? genres : genres ? [genres] : []).map(slugG);
+  if (!have.length) return null;
+  return (!inc.size || have.some((g) => inc.has(g))) && !have.some((g) => exc.has(g));
+}
+const BLOCK_IDS = ["tmdb_id", "tvdb_id", "imdb_id", "content_id"];
+function blockKeys(colId) {
+  const keys = new Set();
+  for (const b of C.block || []) if (b.scope === "all" || b.scope === colId) for (const [k, v] of Object.entries(b.ids || {})) keys.add(`${k}:${v}`);
+  return keys;
+}
+function isBlocked(keys, r) {
+  if (!keys.size || !r) return false;
+  const ids = { ...(r.ids || {}) };
+  for (const k of BLOCK_IDS) if (r[k]) ids[k] = r[k];
+  return Object.entries(ids).some(([k, v]) => v && keys.has(`${k}:${v}`));
+}
 function cmp(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; }
 function pickTitles(col, rows) {
   const conds = (col.conditions || []).filter((c) => c.field);
   if (col.kind !== "rules" || !conds.length) return [];
   const libs = new Set(col.libraries || []);
+  const keys = blockKeys(col.id);
   let out = rows.filter((r) => {
     if (col.applies !== "both" && r.kind !== col.applies) return false;
     if (libs.size && (r.library_ids || []).length && !r.library_ids.some((l) => libs.has(l))) return false;
     if (!langOk(col, r.fields?.["silo.language"])) return false;
+    if (genreOk(col, r.fields?.["silo.genres"]) === false || isBlocked(keys, r)) return false;
     const res = conds.map((c) => check(c, r.fields || {}));
     return col.match === "any" ? res.some(Boolean) : res.every(Boolean);
   });
@@ -230,6 +253,7 @@ function drawColEditor() {
       noRules ? h("p", { class: "warn" }, "Add at least one condition. A collection without rules stays empty.") : null,
       h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])),
       languagePicker(col),
+      genrePicker(col),
       h("div", { class: "row" }, h("label", {}, "Match"), colSeg(col, "match", [["all", "All of these"], ["any", "Any of these"]])),
       h("div", { style: "margin-top:10px" }, condList(col)),
       h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { col.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawCollections(); } }, "Add a condition")));
@@ -286,6 +310,7 @@ function drawColEditor() {
       }
       rows.push(h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]])));
       rows.push(languagePicker(col, L.provider));
+      rows.push(genrePicker(col, L.provider));
       rows.push(listOrder(col));
     }
     if (readByUs(col)) {
@@ -387,6 +412,82 @@ function posterSection(col) {
           C.posterHas[col.id] = false; drawColEditor();
         } }, "Remove") : null, file) : null)));
 }
+/* ---- a box of removable chips with a search to add more (genres) */
+function chipInput({ id, picked, options, counts = {}, placeholder, onChange }) {
+  const set = (list) => { onChange([...new Set(list)]); document.getElementById(id)?.focus(); };
+  const chips = h("div", { class: "lang-chips" }, picked.map((g) => h("span", { class: "lang-chip" }, g,
+    h("button", { type: "button", title: `Remove ${g}`, "aria-label": `Remove ${g}`, onclick: () => set(picked.filter((x) => x !== g)) }, "×"))));
+  const menu = h("div", { class: "lang-menu", role: "listbox" });
+  let hits = [], at = 0;
+  const lower = new Set(picked.map((x) => x.toLowerCase()));
+  const show = () => {
+    const q = input.value.trim().toLowerCase();
+    hits = options.filter((g) => !lower.has(g.toLowerCase()) && (!q || g.toLowerCase().includes(q)))
+      .sort((a, b) => (q && b.toLowerCase().startsWith(q)) - (q && a.toLowerCase().startsWith(q)) || (counts[b] || 0) - (counts[a] || 0) || a.localeCompare(b)).slice(0, 50);
+    const typed = input.value.trim();
+    if (typed && !hits.some((g) => g.toLowerCase() === typed.toLowerCase()) && !lower.has(typed.toLowerCase())) hits.push(typed);
+    at = Math.min(at, Math.max(hits.length - 1, 0));
+    menu.replaceChildren(...(hits.length ? hits.map((g, i) => h("div", { class: "lang-opt" + (i === at ? " on" : ""), role: "option",
+      onmousedown: (e) => { e.preventDefault(); set([...picked, g]); } }, h("span", {}, g), h("span", { class: "why" }, counts[g] ? `${counts[g]} in your library` : "")))
+      : [h("div", { class: "lang-opt none" }, "Type a genre")]));
+    menu.classList.add("open");
+  };
+  const input = h("input", { id, type: "text", autocomplete: "off", placeholder,
+    onfocus: show, oninput: () => { at = 0; show(); }, onblur: () => menu.classList.remove("open"),
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % Math.max(hits.length, 1); show(); }
+      else if (e.key === "Enter") { e.preventDefault(); if (hits[at]) set([...picked, hits[at]]); }
+      else if (e.key === "Escape") { menu.classList.remove("open"); input.blur(); }
+      else if (e.key === "Backspace" && !input.value && picked.length) set(picked.slice(0, -1));
+    } });
+  return h("div", { class: "lang-pick" }, chips, h("div", { class: "lang-search" }, input, menu));
+}
+function genrePicker(col, provider) {
+  col.genres = { include: [], exclude: [], ...(col.genres || {}) };
+  const counts = {};
+  for (const r of S.library || []) {
+    if (col.applies !== "both" && r.kind !== col.applies) continue;
+    for (const g of r.fields?.["silo.genres"] || []) counts[g] = (counts[g] || 0) + 1;
+  }
+  const options = Object.keys(counts);
+  const box = (key, placeholder) => chipInput({ id: `genre-${key}`, picked: col.genres[key], options, counts, placeholder,
+    onChange: (list) => { col.genres[key] = list; markDirty(); drawCollections(); } });
+  const where = !provider ? "Silo's genres for each title." : provider === "trakt" || provider === "simkl"
+    ? "The genres the list gives each title, else Silo's." : "Silo's genres for each title.";
+  const any = col.genres.include.length || col.genres.exclude.length;
+  return [h("div", { class: "row" }, h("label", {}, "Genres")),
+    h("div", { class: "genre-pair" }, h("span", { class: "why" }, "Only"), box("include", "Any genre")),
+    h("div", { class: "genre-pair" }, h("span", { class: "why" }, "Not"), box("exclude", "No genre left out")),
+    h("p", { class: "helptext" }, (any ? "Titles in at least one genre from the first box and none from the second. " : "Every genre for now. ") + where + " Titles with no genre data are kept.")];
+}
+/* ---- blocking one title: just this collection, or every one */
+async function loadBlocklist() { C.block = await api("/api/blocklist").catch(() => C.block || []); }
+function blockDialog(col, item) {
+  const back = h("div", { class: "modal-back", onclick: (e) => { if (e.target === back) back.remove(); } });
+  const go = async (scope) => {
+    back.remove();
+    try {
+      await api("/api/blocklist", { method: "POST", body: { item, scope } });
+      await loadBlocklist();
+      C.listPrev = null;
+      drawColPreview(); drawColRail();
+      toast(`${item.title || "That title"} is blocked ${scope === "all" ? "from every collection" : `from ${col.name}`}. Undo it under Blocklist.`);
+    } catch (e) { toast(e.message, true); }
+  };
+  const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true" },
+    h("h3", {}, `Block “${item.title || "this title"}”${item.year ? ` (${item.year})` : ""}?`),
+    h("p", { class: "helptext" }, "It stays out from the next sync. You can let it back in from the Blocklist tab."),
+    h("div", { class: "modal-actions" },
+      h("button", { class: "btn", onclick: () => go(col.id) }, "Just this collection"),
+      h("button", { class: "btn", onclick: () => go("all") }, "Every collection"),
+      h("button", { class: "btn ghost", onclick: () => back.remove() }, "Cancel")));
+  back.append(box);
+  document.body.append(back);
+  box.querySelector("button")?.focus();
+  back.addEventListener("keydown", (e) => { if (e.key === "Escape") back.remove(); });
+}
+const blockBtn = (col, item) => h("button", { class: "block-btn", type: "button", title: "Block this title", "aria-label": `Block ${item.title || "this title"}`,
+  onclick: (e) => { e.stopPropagation(); blockDialog(col, item); } }, "Block");
 /* ---- original language: picked languages as chips, a search box to add more */
 function languagePicker(col, provider) {
   col.languages ||= [];
@@ -588,15 +689,16 @@ function drawColPreview() {
   const sf = col.sort?.field;
   for (const r of got.slice(0, 120)) {
     const v = sf ? r.fields?.[sf] : null;
-    grid.append(h("figure", { title: `${r.title} (${r.year || "?"})` },
+    grid.append(h("figure", { title: `${r.title} (${r.year || "?"})` }, blockBtn(col, { content_id: r.content_id, ids: r.ids, title: r.title, year: r.year, kind: r.kind }),
       h("img", { loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=150`, alt: "" }),
       h("figcaption", {}, h("span", {}, r.title), sf && v != null && v !== "" ? h("span", { class: "why" }, `${fieldMeta(sf)?.label || sf}: ${plain(v)}`) : null)));
   }
   box.append(grid);
   if (got.length > 120) box.append(h("p", { class: "helptext", style: "padding:0 14px 14px" }, `And ${got.length - 120} more.`));
 }
-function posterGrid(items, label = "") {
+function posterGrid(items, col = null) {
   return h("div", { class: "col-grid" }, items.slice(0, 300).map((r) => h("figure", { title: `${r.title} (${r.year || "?"})` + (r.placeholder ? " · placeholder" : "") },
+    col ? blockBtn(col, r) : null,
     r.placeholder ? h("div", { class: "ph-card" }, h("b", {}, r.title || "?"), r.year ? h("span", {}, String(r.year)) : null,
       h("i", {}, (curCol()?.missing?.label) || "Not in library"))
       : h("img", { loading: "lazy", src: `/api/poster/${encodeURIComponent(r.content_id)}?w=150`, alt: "" }),
@@ -604,7 +706,7 @@ function posterGrid(items, label = "") {
 }
 let listPrevT = null;
 function drawListPreview(col, box, refresh = false) {
-  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort, col.missing?.placeholders]);
+  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort, col.missing?.placeholders, col.genres, (C.block || []).length]);
   const paint = (res) => {
     if (curCol() !== col) return;
     box.innerHTML = "";
@@ -623,10 +725,10 @@ function drawListPreview(col, box, refresh = false) {
       box.append(h("ul", { class: "people" }, res.people.map((p) => h("li", {}, h("span", { class: "nm" }, p.title),
         h("span", { class: "why" }, `${p.count} on Silo` + (p.missing ? ` · ${p.missing} not` : ""))))));
     }
-    if (res.items.length) box.append(posterGrid(res.items));
+    if (res.items.length) box.append(posterGrid(res.items, col));
     else box.append(h("div", { class: "col-note" }, h("p", {}, "None of the list's titles are on Silo yet." + (col.hide_empty ? " It stays hidden on Silo until one is." : ""))));
     const list = (items) => h("ol", {}, items.map((m) => h("li", {}, m.title || m.imdb_id || `TMDB ${m.tmdb_id}`, m.year ? h("span", { class: "why" }, ` ${m.year}`) : null,
-      m.user ? h("span", { class: "why" }, ` · ${m.user}`) : null)));
+      m.user ? h("span", { class: "why" }, ` · ${m.user}`) : null, blockBtn(col, m))));
     if (res.over_limit) {
       box.append(h("details", { class: "missing" }, h("summary", {}, `Not making this collection (${res.over_limit}, ${res.limit}-title limit reached)`), list(res.over_limit_items)));
     }
@@ -707,12 +809,44 @@ async function drawRowsTab() {
     list.append(li);
   });
 }
+/* ------------------------------------------------------------- the blocklist */
+async function drawBlockTab() {
+  const box = $("#colBlock");
+  if (!C.block) await loadBlocklist();
+  const names = Object.fromEntries(cols().map((c) => [c.id, c.name]));
+  const q = (C.blockQ || "").trim().toLowerCase();
+  const items = (C.block || []).filter((b) => !q || `${b.title} ${b.year || ""}`.toLowerCase().includes(q)
+    || (b.scope === "all" ? "every collection" : names[b.scope] || "").toLowerCase().includes(q))
+    .sort((a, b) => String(b.added).localeCompare(String(a.added)));
+  const search = h("input", { type: "search", placeholder: "Search blocked titles", value: C.blockQ || "", style: "max-width:320px",
+    oninput: (e) => { C.blockQ = e.target.value; clearTimeout(drawBlockTab.t); drawBlockTab.t = setTimeout(() => { drawBlockTab().then(() => { const x = $("#colBlock input[type=search]"); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 150); } });
+  const row = (b) => {
+    const sel = h("select", {}, h("option", { value: "all", selected: b.scope === "all" }, "Every collection"),
+      ...cols().map((c) => h("option", { value: c.id, selected: b.scope === c.id }, c.name)),
+      b.scope !== "all" && !names[b.scope] ? h("option", { value: b.scope, selected: true }, "A deleted collection") : null);
+    sel.onchange = async () => { try { await api(`/api/blocklist/${b.id}`, { method: "PATCH", body: { scope: sel.value } }); await loadBlocklist(); C.listPrev = null; toast("Updated"); } catch (e) { toast(e.message, true); } };
+    const cid = b.ids?.content_id;
+    return h("li", { class: "block-row" },
+      cid ? h("img", { src: `/api/poster/${encodeURIComponent(cid)}?w=92`, alt: "", loading: "lazy" }) : h("div", { class: "block-ph" }, (b.kind === "series" ? "Show" : "Movie")),
+      h("div", { class: "block-main" }, h("b", {}, b.title), h("span", { class: "why" }, [b.year, b.kind === "series" ? "Show" : b.kind === "movie" ? "Movie" : null,
+        b.added ? `blocked ${new Date(b.added).toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : null].filter(Boolean).join(" · "))),
+      sel,
+      h("button", { class: "btn ghost", onclick: async () => { await api(`/api/blocklist/${b.id}`, { method: "DELETE" }); await loadBlocklist(); C.listPrev = null; drawBlockTab(); toast(`${b.title} can be in collections again`); } }, "Let back in"));
+  };
+  box.replaceChildren(h("div", { class: "block-page" },
+    h("div", { class: "block-head" }, h("div", {}, h("h2", {}, "Blocklist"),
+      h("p", { class: "helptext" }, "Titles kept out of collections, for one collection or every one. Block a title from any collection's preview with its Block button.")), search),
+    (C.block || []).length ? (items.length ? h("ul", { class: "block-list" }, items.map(row)) : h("p", { class: "helptext" }, "Nothing matches that search."))
+      : h("div", { class: "col-note" }, h("p", {}, "Nothing is blocked. Hover a title in a collection's preview and press Block to keep it out."))));
+}
 function setColTab(tab) {
   C.tab = tab;
   $$("#colTabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-  $("#view-collections .col-body").style.display = tab === "rows" ? "none" : "";
+  $("#view-collections .col-body").style.display = tab === "edit" ? "" : "none";
   $("#colRows").style.display = tab === "rows" ? "" : "none";
+  $("#colBlock").style.display = tab === "block" ? "" : "none";
   if (tab === "rows") drawRowsTab();
+  if (tab === "block") drawBlockTab();
 }
 
 function drawCollections() {
@@ -727,6 +861,7 @@ async function openCollections() {
   drawColNewMenu();
   C.status = await api("/api/collections/status").catch(() => ({}));
   C.onSilo = await api("/api/collections/on-silo").catch(() => null);
+  await loadBlocklist();
   if (!S.library) {
     try { const res = await getLibrary(); S.library = res.rows; S.libErrors = res.errors || {}; } catch {}
   }
