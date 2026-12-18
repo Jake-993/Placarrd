@@ -60,6 +60,7 @@ def default_config() -> dict:
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
         "webhooks": {"enabled": True, "token": ""},  # Sonarr/Radarr → Connect → Webhook; token made on first start
         "overlays": default_overlays(),
+        "collections": [],
         "setup_done": False,
         "overlays_chosen": False,
         "coming_soon_added": False,  # set once the wizard's overlay step is done (or skipped)
