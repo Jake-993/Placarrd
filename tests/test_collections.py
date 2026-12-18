@@ -1,0 +1,233 @@
+"""Collections: picking titles and keeping Silo in step."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import collections, store  # noqa: E402
+from app.clients import ApiError  # noqa: E402
+
+
+def row(cid, title, kind="series", libs=("tv",), **fields):
+    return {"content_id": cid, "title": title, "year": 2024, "kind": kind, "library_ids": list(libs),
+            "fields": {"silo.title": title, **fields}}
+
+
+ROWS = [
+    row("a", "Alpha", **{"tracearr.rank": 3}),
+    row("b", "Bravo", **{"tracearr.rank": 1}),
+    row("c", "Charlie"),
+    row("d", "Delta", kind="movie", libs=("films",), **{"tracearr.rank": 2}),
+]
+
+
+def most_watched(**kw):
+    base = {"id": "mw", "name": "Most watched", "conditions": [{"field": "tracearr.rank", "op": "exists"}],
+            "sort": {"field": "tracearr.rank", "dir": "asc"}, "limit": 10}
+    return {**base, **kw}
+
+
+class FakeSilo:
+    def __init__(self):
+        self.cols = {}
+        self.members = {}
+        self.calls = []
+        self.in_use = set()
+        self.n = 0
+
+    def libraries(self):
+        return [{"id": "tv", "name": "Shows", "type": "series"}, {"id": "films", "name": "Movies", "type": "movie"}]
+
+    def admin_collections(self):
+        return [dict(c, item_count=len(self.members.get(c["id"], []))) for c in self.cols.values()]
+
+    def create_collection(self, body):
+        self.n += 1
+        cid = f"s{self.n}"
+        self.cols[cid] = {"id": cid, **body}
+        self.members[cid] = []
+        self.calls.append(("create", body["title"]))
+        return self.cols[cid]
+
+    def update_collection(self, cid, body):
+        self.cols[cid].update(body)
+        self.calls.append(("update", cid, tuple(sorted(body))))
+        return self.cols[cid]
+
+    def delete_collection(self, cid):
+        if cid in self.in_use:
+            e = ApiError("in use")
+            e.status = 409
+            raise e
+        self.cols.pop(cid)
+        self.calls.append(("delete", cid))
+
+    def collection_members(self, cid):
+        return list(self.members[cid])
+
+    def add_member(self, cid, item):
+        self.members[cid].append(item)
+
+    def remove_member(self, cid, item):
+        self.members[cid].remove(item)
+
+    def order_members(self, cid, ids):
+        assert sorted(ids) == sorted(self.members[cid])
+        self.members[cid] = list(ids)
+        self.calls.append(("order", cid))
+
+    def import_collection(self, kind, body):
+        col = self.create_collection(body)
+        col.update(kind=kind, item_count=12, visibility="visible")
+        return col
+
+
+@pytest.fixture(autouse=True)
+def data(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+
+
+def run(silo, cols, rows=ROWS, dry=False):
+    log = []
+    counts = collections.sync({"collections": cols}, silo, rows, dry, log.append)
+    return counts, log
+
+
+def test_pick_sorts_filters_and_limits():
+    got = collections.pick(most_watched(), ROWS)
+    assert [r["content_id"] for r in got] == ["b", "d", "a"]
+    assert [r["content_id"] for r in collections.pick(most_watched(applies="series"), ROWS)] == ["b", "a"]
+    assert [r["content_id"] for r in collections.pick(most_watched(libraries=["films"]), ROWS)] == ["d"]
+    assert [r["content_id"] for r in collections.pick(most_watched(limit=1), ROWS)] == ["b"]
+    assert [r["content_id"] for r in collections.pick(most_watched(sort={"field": "tracearr.rank", "dir": "desc"}), ROWS)] == ["a", "d", "b"]
+    assert collections.pick(most_watched(conditions=[]), ROWS) == []  # no rules: never matches everything
+
+
+def test_missing_sort_values_go_last():
+    col = most_watched(conditions=[{"field": "silo.title", "op": "exists"}])
+    assert [r["content_id"] for r in collections.pick(col, ROWS)] == ["b", "d", "a", "c"]
+
+
+def test_create_then_keep_in_step():
+    silo = FakeSilo()
+    counts, _ = run(silo, [most_watched()])
+    assert counts["created"] == 1
+    (sid, col), = silo.cols.items()
+    assert col["management_source"] == "placarrd" and col["management_key"] == "mw"
+    assert silo.members[sid] == ["b", "d", "a"]
+    assert sorted(col["library_ids"]) == ["films", "tv"]
+    assert collections.load_state()["mw"]["count"] == 3
+
+    counts, _ = run(silo, [most_watched()])
+    assert counts["unchanged"] == 1 and counts["updated"] == 0
+
+    rows = [r for r in ROWS if r["content_id"] != "d"] + [row("e", "Echo", **{"tracearr.rank": 0})]
+    counts, _ = run(silo, [most_watched(name="Top of the server")], rows)
+    assert counts["updated"] == 1
+    assert silo.members[sid] == ["e", "b", "a"]
+    assert silo.cols[sid]["title"] == "Top of the server"
+
+
+def test_switching_off_or_deleting_removes_only_ours():
+    silo = FakeSilo()
+    silo.cols["theirs"] = {"id": "theirs", "title": "Hand picked", "management_source": ""}
+    silo.members["theirs"] = ["x"]
+    run(silo, [most_watched()])
+    assert len(silo.cols) == 2
+    run(silo, [most_watched(enabled=False)])
+    assert list(silo.cols) == ["theirs"]
+    run(silo, [most_watched()])
+    run(silo, [])
+    assert list(silo.cols) == ["theirs"]
+    assert collections.load_state() == {}
+
+
+def test_in_use_collection_is_hidden_instead():
+    silo = FakeSilo()
+    run(silo, [most_watched()])
+    sid = next(iter(silo.cols))
+    silo.in_use.add(sid)
+    _, log = run(silo, [])
+    assert silo.cols[sid]["visibility"] == "hidden"
+    assert any("still uses it" in line for line in log)
+
+
+def test_empty_collection_is_not_created_and_hidden_later():
+    silo = FakeSilo()
+    nothing = most_watched(conditions=[{"field": "tracearr.rank", "op": "gt", "value": "99"}])
+    run(silo, [nothing])
+    assert silo.cols == {}
+    run(silo, [most_watched()])
+    run(silo, [nothing])
+    (sid, col), = silo.cols.items()
+    assert col["visibility"] == "hidden" and silo.members[sid] == []
+
+
+def test_dry_run_changes_nothing():
+    silo = FakeSilo()
+    _, log = run(silo, [most_watched()], dry=True)
+    assert silo.cols == {} and any("would hold 3" in line for line in log)
+    assert collections.load_state() == {}
+
+
+def test_list_collections_are_imported_once_and_reimported_on_change():
+    silo = FakeSilo()
+    trending = {"id": "tr", "name": "Trending", "kind": "list", "list": {"provider": "tmdb", "preset": "trending"}}
+    run(silo, [trending])
+    (sid, col), = silo.cols.items()
+    assert col["kind"] == "tmdb" and col["preset"] == "trending" and col["management_key"] == "tr"
+    run(silo, [{**trending, "name": "Trending now"}])
+    assert list(silo.cols) == [sid] and silo.cols[sid]["title"] == "Trending now"
+    run(silo, [{**trending, "list": {"provider": "tmdb", "preset": "popular", "media_type": "movie"}}])
+    assert sid not in silo.cols and len(silo.cols) == 1
+
+
+def test_list_without_link_reports_an_error():
+    silo = FakeSilo()
+    counts, log = run(silo, [{"id": "l", "name": "Mine", "kind": "list", "list": {"provider": "mdblist", "url": ""}}])
+    assert counts["failed"] == 1 and silo.cols == {}
+    assert "link" in collections.load_state()["l"]["error"]
+
+
+def test_starters_are_valid():
+    for s in collections.starters():
+        c = collections.normalise({**s, "id": "x"})
+        assert c["name"] and c["kind"] in ("rules", "list")
+        if c["kind"] == "rules":
+            assert c["conditions"] and all(x["field"] for x in c["conditions"])
+
+
+def test_config_validation(tmp_path):
+    from fastapi.testclient import TestClient
+    from app import main
+    main._cache.clear()
+    client = TestClient(main.app)
+    cfg = client.get("/api/config").json()
+    assert cfg["collections"] == []
+    cfg["collections"] = [most_watched(limit="lots")]
+    got = client.put("/api/config", json=cfg).json()["collections"][0]
+    assert got["limit"] == 50 and got["kind"] == "rules" and got["show_in_tab"] is True
+    cfg["collections"] = [most_watched(), most_watched()]
+    assert client.put("/api/config", json=cfg).status_code == 400
+    cfg["collections"] = "x"
+    assert client.put("/api/config", json=cfg).status_code == 400
+    assert len(client.get("/api/collections/starters").json()) > 10
+
+
+def test_collection_api():
+    from fastapi.testclient import TestClient
+    from app import main
+    main._cache.clear()
+    client = TestClient(main.app)
+    r = client.post("/api/collections", json={"name": "Leaving soon", "conditions": [{"field": "maintainerr.delete_in", "op": "exists"}]})
+    assert r.status_code == 201
+    cid = r.json()["id"]
+    assert client.get("/api/collections").json()[0]["name"] == "Leaving soon"
+    assert client.put(f"/api/collections/{cid}", json={"limit": 5}).json()["limit"] == 5
+    assert client.get(f"/api/collections/{cid}").json()["conditions"][0]["field"] == "maintainerr.delete_in"
+    assert client.get("/api/collections/starters").status_code == 200
+    assert client.get("/api/collections/status").json() == {}
+    assert client.post("/api/collections", json={"id": cid}).status_code == 409
+    assert client.delete(f"/api/collections/{cid}").json() == {"ok": True}
+    assert client.get(f"/api/collections/{cid}").status_code == 404
