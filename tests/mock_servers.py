@@ -69,6 +69,14 @@ if SCALE:
         MOVIES.append((f"Film {k:05d}", ((20, 20, 30), (120, rnd.randint(60, 240), rnd.randint(60, 240)))))
 
 CACHE = {}
+VERSIONS = [  # what Silo's probe reports for a file
+    {"file_id": "1", "library_id": "films", "file_size": 1, "resolution": "2160p", "dynamic_range": "dolby_vision",
+     "atmos": True, "codec_audio": "truehd", "audio_channels": 8, "codec_video": "hevc"},
+    {"file_id": "2", "library_id": "films", "file_size": 1, "resolution": "1080p", "dynamic_range": "sdr",
+     "atmos": False, "codec_audio": "eac3", "audio_channels": 6, "codec_video": "h264"},
+    {"file_id": "3", "library_id": "films", "file_size": 1, "resolution": "2160p", "dynamic_range": "hdr10",
+     "atmos": False, "codec_audio": "dts", "audio_channels": 6, "codec_video": "hevc"},
+]
 app = FastAPI()
 
 @app.get("/api/v1/health")
@@ -85,7 +93,11 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
         rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": 2021 + i % 5,
                  "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?sig=x",
                  "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6]), "library_ids": ["films"],
-                 "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6]} for i, m in enumerate(MOVIES)]
+                 "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6],
+                 "rating_rt_critic": [62, 94, 48, 88, 79, 31][i % 6], "versions": [VERSIONS[i % len(VERSIONS)]]} for i, m in enumerate(MOVIES)]
+    elif type == "episode":  # two episodes per show, quality from the same rotation as movies
+        rows = [{"content_id": f"e{i:05d}{e}", "type": "episode", "series_id": f"c{i:05d}", "season_number": 1,
+                 "episode_number": e, "versions": [VERSIONS[(i + 1) % len(VERSIONS)]]} for i, _ in enumerate(SHOWS) for e in (1, 2)]
     else:
         rows = [{"content_id": f"c{i:05d}", "type": "series", "title": s[0], "year": 2019 + i % 6,
                  "tvdb_id": 1000 + i, "tmdb_id": 3000 + i, "poster_url": f"/art/c{i:05d}.jpg?sig=x", "library_ids": ["tv"],
