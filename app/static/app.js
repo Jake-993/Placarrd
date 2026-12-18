@@ -41,7 +41,7 @@ function toast(msg, bad = false) {
 /* ------------------------------------------------------------------ state */
 const S = {
   cfg: null, meta: null, ovId: null, sel: null,
-  source: "sample:series", mode: "edit", stacked: true, side: "rules",
+  source: "sample:series", mode: "edit", stacked: true, side: "rules", view: "designer", setSec: null,
   undo: [], dirty: false, library: null, libErrors: {}, libSel: null, override: {},
 };
 const cur = () => S.cfg.overlays.find((o) => o.id === S.ovId) || S.cfg.overlays[0];
@@ -706,9 +706,11 @@ function drawOverlays() {
       h("span", { class: "nmrow" }, h("span", { class: "nm" }, ov.name), h("span", { class: "slot" }, ov.slot || "Main")), sw,
       h("span", { class: "eg" }, summary(ov))));
   }
+  syncUrl(false); // a rename, new or deleted overlay changes the address
 }
 function selectOverlay(id) {
   S.ovId = id; S.sel = null;
+  syncUrl(true);
   const row = titleFor(cur());
   if (row && row.content_id !== S.source) {
     $("#source").value = row.content_id;
@@ -1030,6 +1032,7 @@ function setSource(src) {
   $("#posterImg").src = `/api/poster/${encodeURIComponent(src)}`;
   if (PK.items.length) pickerLabel();
   drawAll();
+  syncUrl(false);
 }
 
 /* -------------------------------------------------------------- library */
@@ -1045,13 +1048,16 @@ async function loadLibrary(refresh = false) {
     $("#libSub").textContent = "What each title would show today.";
     $("#libTable").style.display = "none";
     $(".lib-body").prepend(h("div", { class: "blank" }, h("h2", {}, "Can't reach Silo"), h("p", {}, e.message),
-      h("p", {}, "Add your details in ", h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); show("settings"); } }, "Settings"), ".")));
+      h("p", {}, "Add your details in ", h("a", { href: "/settings/silo" }, "Settings"), ".")));
     return;
   }
   $("#libTable").style.display = "";
   const errs = Object.entries(S.libErrors).map(([k, e]) => `${k}: ${e}`);
   $("#libSub").textContent = `${S.library.length} titles · ${S.library.filter((r) => r.overlays.length).length} with an overlay today · ${S.library.filter((r) => r.applied.length).length} overlaid on Silo` + (errs.length ? ` · problems: ${errs.join("; ")}` : "");
   drawLibrary();
+  // opened at /library/<title>: show that title
+  const sel = S.view === "library" && S.libSel && S.library.find((r) => r.content_id === S.libSel);
+  if (sel) { libPreview(sel); $("#libTable tr.on")?.scrollIntoView({ block: "center" }); }
 }
 function drawLibrary() {
   const tb = $("#libTable tbody");
@@ -1086,13 +1092,14 @@ function siloNow(r) {
 
 async function libPreview(r) {
   S.libSel = r.content_id;
+  syncUrl(true);
   drawLibrary();
   const box = $("#libPreview");
   box.innerHTML = "";
   const img = h("img", { alt: r.title });
   const names = r.overlays.map(ovName);
   box.append(img, h("h3", {}, r.title), h("p", { class: "why" }, names.length ? names.join(" + ") : "No overlay today"));
-  box.append(h("button", { class: "btn ghost", onclick: () => { show("designer"); $("#source").value = r.content_id; setSource(r.content_id); } }, "Open in designer"));
+  box.append(h("button", { class: "btn ghost", onclick: () => { show("designer"); S.pickedSource = true; $("#source").value = r.content_id; setSource(r.content_id); } }, "Open in designer"));
   const chosen = r.overlays.map((id) => S.cfg.overlays.find((o) => o.id === id)).filter(Boolean)
     .sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
   if (chosen.length) {
@@ -1174,7 +1181,7 @@ function drawSettings() {
   g.innerHTML = "";
   const c = S.cfg;
   g.append(h("div", { class: "set-sec" }, h("button", { class: "btn ghost", onclick: async () => { if (S.dirty) await save(); openWizard(); } }, "Run the setup wizard again")));
-  g.append(h("div", { class: "set-sec" }, h("h2", {}, "Silo"),
+  g.append(h("div", { class: "set-sec", "data-sec": "silo" }, h("h2", {}, "Silo"),
     h("p", { class: "about" }, "Where posters are read from and uploaded to. Needs an admin API key."),
     field(c.silo, "url", "Address", "text", "e.g. http://192.168.1.20:8090"),
     field(c.silo, "api_key", "API key", "secret"),
@@ -1184,7 +1191,7 @@ function drawSettings() {
     testBtn("silo")));
   for (const s of S.meta.sources) {
     const conf = c.sources[s.key] ||= { enabled: false };
-    const secEl = h("div", { class: "set-sec" + (conf.enabled ? "" : " disabled") });
+    const secEl = h("div", { class: "set-sec" + (conf.enabled ? "" : " disabled"), "data-sec": s.key });
     const sw = h("button", { class: "switch" + (conf.enabled ? " on" : ""), onclick: () => { conf.enabled = !conf.enabled; markDirty(); drawSettings(); } });
     secEl.append(...[h("h2", { class: "src-head" }, s.name, sw), h("p", { class: "about" }, s.about),
       s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
@@ -1192,7 +1199,7 @@ function drawSettings() {
       testBtn(s.key), s.key === "placeholders" ? placeholderList() : null].flat(Infinity).filter(Boolean));
     g.append(secEl);
   }
-  g.append(h("div", { class: "set-sec" }, h("h2", {}, "Schedule"),
+  g.append(h("div", { class: "set-sec", "data-sec": "schedule" }, h("h2", {}, "Schedule"),
     field(c, "timezone", "Time zone", "text", "IANA name, e.g. Europe/London. Day counts flip at midnight here."),
     field(c.schedule, "time", "Daily run at", "time"),
     field(c.schedule, "every_hours", "Also check every", "number", "Hours. 0 turns it off. Unchanged posters are never re-uploaded."),
@@ -1552,6 +1559,8 @@ async function openWizard(from) {
     try { S.cfg.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch {}
   }
   W.lib = [];
+  if (S.meta.sources.some((s) => s.key === from) && !W.picked.includes(from)) W.picked.push(from);
+  if (PATHS.scratch.includes(from)) { W.path = "scratch"; if (from !== "s-trigger") from = "s-trigger"; } // the draft doesn't survive a reload
   if (from) { W.step = Math.max(0, wizSteps().indexOf(from)); await wizLoadLib(); }
   W.el = h("div", { class: "wiz-back" });
   document.body.append(W.el);
@@ -1561,6 +1570,7 @@ async function closeWizard(finished) {
   S.cfg.setup_done = true; S.cfg.overlays_chosen = true;
   try { await quietSave(); } catch (e) { toast("Save failed: " + e.message, true); return; }
   W.el.remove(); W.el = null;
+  S.side = W.made && W.made.length ? "rules" : S.side;
   show("designer");
   if (W.made && W.made.length) { S.ovId = W.made[0].id; S.sel = null; S.side = "rules"; }
   else if (!S.cfg.overlays.some((o) => o.id === S.ovId)) S.ovId = S.cfg.overlays[0].id;
@@ -1711,6 +1721,95 @@ function drawWizard() {
     h("div", { class: "wiz-foot" }, back, h("span", { class: "spacer" }), next)));
   const first = $(".wiz-body input:not([type=checkbox])", W.el);
   if (first && !first.value) first.focus();
+  syncUrl(true);
+}
+
+
+/* -------------------------------------------------------------- routing */
+/* Every page has its own address, so a refresh keeps you where you are and links can be shared:
+     /designer/<overlay>[/design][?poster=<title>]   /library[/<title>][?q=&show=]   /activity
+     /settings[/<section>]   /setup/<step>
+   Overlays are named by their name, so a link like /designer/leaving-soon works on anyone's install. */
+const slugify = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "overlay";
+function ovSlug(ov) {
+  const base = slugify(ov.name);
+  const same = S.cfg.overlays.filter((o) => slugify(o.name) === base);
+  return same.length > 1 ? `${base}-${same.indexOf(ov) + 1}` : base;
+}
+const findOv = (seg) => S.cfg.overlays.find((o) => ovSlug(o) === seg) || S.cfg.overlays.find((o) => o.id === seg);
+const knownPoster = (id) => id.startsWith("sample:") || (S.library || []).some((r) => r.content_id === id);
+const enc = encodeURIComponent;
+const VIEW_TITLES = { designer: "Designer", library: "Library", activity: "Activity", settings: "Settings" };
+
+function currentPath() {
+  if (W.el) return `/setup/${wizSteps()[W.step]}`;
+  const v = S.view;
+  if (v === "designer") return `/designer/${enc(ovSlug(cur()))}${S.side === "design" ? "/design" : ""}?poster=${enc(S.source)}`;
+  if (v === "library") {
+    const q = new URLSearchParams();
+    if ($("#libSearch").value) q.set("q", $("#libSearch").value);
+    if ($("#libFilter").value !== "active") q.set("show", $("#libFilter").value);
+    return `/library${S.libSel ? "/" + enc(S.libSel) : ""}${q.toString() ? "?" + q : ""}`;
+  }
+  if (v === "settings") return `/settings${S.setSec ? "/" + enc(S.setSec) : ""}`;
+  return "/" + v;
+}
+/* push: a new history entry (a page, overlay, title or wizard step); otherwise the address is corrected in place */
+function syncUrl(push) {
+  if (!S.ready || S.routing) return;
+  const p = currentPath();
+  const what = W.el ? "Setup" : S.view === "designer" ? cur().name : VIEW_TITLES[S.view];
+  document.title = `${what} · Placarrd`;
+  if (p === location.pathname + location.search) return;
+  history[push ? "pushState" : "replaceState"](null, "", p);
+}
+function navigate(path) { history.pushState(null, "", path); applyRoute(); }
+
+async function applyRoute() {
+  const [view, a, b] = location.pathname.split("/").filter(Boolean).map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
+  const q = new URLSearchParams(location.search);
+  S.routing = true;
+  try {
+    if (view === "setup") {
+      if (!W.el) await openWizard(a || undefined);
+      else { const i = wizSteps().indexOf(a); W.step = i < 0 ? 0 : i; drawWizard(); }
+      return;
+    }
+    if (W.el) {
+      if (!S.cfg.setup_done) return; // first-time setup stays up until it's finished or skipped
+      W.el.remove(); W.el = null;
+    }
+    if (view === "library") {
+      $("#libSearch").value = q.get("q") || "";
+      $("#libFilter").value = ["all", "movie", "series", "nodata"].includes(q.get("show")) ? q.get("show") : "active";
+      S.libSel = a || null;
+      if (!S.libSel) $("#libPreview").replaceChildren(h("div", { class: "empty-note" }, "Pick a row to preview its poster."));
+      show("library");
+    } else if (view === "activity") show("activity");
+    else if (view === "settings") { S.setSec = a || null; show("settings"); }
+    else {
+      const ov = (a && findOv(a)) || cur();
+      S.side = b === "design" ? "design" : "rules";
+      const poster = q.get("poster");
+      show("designer");
+      if (poster && knownPoster(poster)) {
+        S.ovId = ov.id; S.sel = null; S.pickedSource = true;
+        $("#source").value = poster; setSource(poster); S.ovId = ov.id; drawAll();
+      } else selectOverlay(ov.id);
+    }
+  } finally {
+    S.routing = false;
+    syncUrl(false); // tidy the address: unknown overlay → the one shown, missing poster → the one picked
+  }
+}
+function showSection(key) {
+  const el = $(`#settings [data-sec="${CSS.escape(key)}"]`);
+  if (!el) return;
+  requestAnimationFrame(() => {
+    el.scrollIntoView({ block: "start" });
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  });
 }
 
 /* ------------------------------------------------------------------ app */
@@ -1733,11 +1832,13 @@ async function save() {
   } catch (e) { toast("Save failed: " + e.message, true); }
 }
 function show(view) {
+  S.view = view;
+  syncUrl(true);
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
   $$(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + view));
   if (view === "library") loadLibrary();
   if (view === "activity") poll();
-  if (view === "settings") drawSettings();
+  if (view === "settings") { drawSettings(); if (S.setSec) showSection(S.setSec); }
   if (view === "designer") requestAnimationFrame(drawUI);
 }
 
@@ -1746,8 +1847,8 @@ async function init() {
   S.ovId = S.cfg.overlays[0].id;
   await Promise.all(["600 20px PInter", "800 20px PInter", "900 20px PInter", "700 20px PNarrow"].map((f) => document.fonts.load(f)));
 
-  $$(".tabs button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
-  $$(".side-tabs button").forEach((b) => (b.onclick = () => setSide(b.dataset.side)));
+  $$(".tabs button").forEach((b) => (b.onclick = () => { if (b.dataset.view === "settings") S.setSec = null; show(b.dataset.view); }));
+  $$(".side-tabs button").forEach((b) => (b.onclick = () => { setSide(b.dataset.side); syncUrl(true); }));
   $("#saveBtn").onclick = save;
   $("#source").onchange = (e) => { S.pickedSource = true; setSource(e.target.value); };
   initPicker();
@@ -1764,12 +1865,24 @@ async function init() {
   for (const [b, m] of [["#addBtn", "#addMenu"], ["#copyBtn", "#copyMenu"], ["#newOvBtn", "#newOvMenu"], ["#shareBtn", "#shareMenu"]])
     $(b).onclick = (e) => { e.stopPropagation(); $$(".menu").forEach((x) => x !== $(m) && x.classList.remove("open")); $(m).classList.toggle("open"); };
   document.addEventListener("click", () => $$(".menu").forEach((x) => x.classList.remove("open")));
-  $$("#addMenu button").forEach((b) => (b.onclick = () => { addLayers(b.dataset.add); setSide("design"); }));
+  $$("#addMenu button").forEach((b) => (b.onclick = () => { addLayers(b.dataset.add); setSide("design"); syncUrl(false); }));
   $$(".layer-tools button").forEach((b) => (b.onclick = () => layerAction(b.dataset.act)));
   $$(".rail-tools button[data-ov]").forEach((b) => (b.onclick = () => overlayAction(b.dataset.ov)));
   $("#libRefresh").onclick = () => loadLibrary(true);
-  $("#libSearch").oninput = drawLibrary;
-  $("#libFilter").onchange = drawLibrary;
+  $("#libSearch").oninput = () => { drawLibrary(); syncUrl(false); };
+  $("#libFilter").onchange = () => { drawLibrary(); syncUrl(false); };
+  // remember which settings section you're working in, so a refresh comes back to it
+  $("#settings").addEventListener("focusin", (e) => {
+    const sec = e.target.closest("[data-sec]");
+    if (sec && sec.dataset.sec !== S.setSec) { S.setSec = sec.dataset.sec; syncUrl(false); }
+  });
+  // links inside the app change the page without reloading it
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[href^='/']:not([download])");
+    if (!a || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault(); navigate(a.getAttribute("href"));
+  });
+  window.addEventListener("popstate", applyRoute);
   $("#dryBtn").onclick = () => startRun(true);
   $("#runBtn").onclick = () => startRun(false);
   $("#restoreBtn").onclick = async () => {
@@ -1797,9 +1910,13 @@ async function init() {
   watchRun();
   loadAssets();
   await loadSources();
-  setSource(S.source);
   checkConn();
-  if (!S.cfg.setup_done) openWizard();
-  else if (!S.cfg.overlays_chosen) openWizard("start"); // set up before the overlay step existed: carry on from there
+  // not set up yet: the wizard comes first, wherever the link pointed
+  const inSetup = location.pathname.startsWith("/setup/");
+  if (!S.cfg.setup_done && !inSetup) history.replaceState(null, "", "/setup/welcome");
+  else if (!S.cfg.overlays_chosen && !inSetup) history.replaceState(null, "", "/setup/start"); // set up before the overlay step existed: carry on from there
+  if (location.pathname.startsWith("/setup/")) setSource(S.source); // the designer underneath the wizard
+  S.ready = true;
+  await applyRoute();
 }
 init();

@@ -15,6 +15,7 @@ import re
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
 from . import engine, placeholders, store, webhooks
@@ -463,4 +464,22 @@ def run_status():
 
 
 app.mount("/fonts", StaticFiles(directory=ROOT.parent / "fonts"), name="fonts")
-app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")
+
+
+class AppFiles(StaticFiles):
+    """The web app's files, plus index.html for the app's page addresses (/designer/new-season,
+    /settings/sonarr, /setup/silo...) so a refresh or a shared link opens that page.
+    Anything else that isn't there, API routes included, stays a 404."""
+
+    PAGES = {"designer", "library", "activity", "settings", "setup"}
+
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            if e.status_code != 404 or path.split("/")[0] not in self.PAGES:
+                raise
+            return FileResponse(ROOT / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/", AppFiles(directory=ROOT / "static", html=True), name="static")

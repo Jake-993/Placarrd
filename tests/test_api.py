@@ -149,6 +149,19 @@ def test_stale_editor_copy_keeps_schedule_armed(client, monkeypatch):
     assert client.get("/api/config").json()["schedule"]["armed"] is True
 
 
+@pytest.mark.parametrize("path", ["/designer", "/designer/leaving-soon/design", "/library/abc%3A123", "/activity",
+                                  "/settings/sonarr", "/setup/silo"])
+def test_page_addresses_serve_the_app(client, path):
+    # a refresh or a shared link on any page gets the app, which then opens that page
+    r = client.get(path)
+    assert r.status_code == 200 and "<script src=\"/app.js\">" in r.text
+
+
+@pytest.mark.parametrize("path", ["/api/nope", "/nope", "/app/main"])
+def test_other_missing_paths_stay_404(client, path):
+    assert client.get(path).status_code == 404
+
+
 def test_ui_files_are_revalidated(client):
     for path in ("/", "/app.js", "/app.css"):
         assert client.get(path).headers.get("cache-control") == "no-cache", path
