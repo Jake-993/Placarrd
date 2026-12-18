@@ -16,6 +16,12 @@ const LIST_SOURCES = [["tmdb", "A TMDB chart"], ["tmdb-list", "A public TMDB lis
 const readByUs = (col) => col.kind === "list" && !IMPORTED.includes(col.list?.provider);
 const perUser = (col) => readByUs(col) && col.list.provider === "seerr" && col.list.preset === "per_user";
 const provMeta = (p) => S.meta.lists?.providers?.[p] || { name: p, presets: {} };
+// Fill in defaults in place, so controls already drawn keep pointing at the same object.
+function missingOf(col) {
+  col.missing ||= {};
+  for (const [k, v] of Object.entries(MISSING_DEFAULTS)) if (!(k in col.missing)) col.missing[k] = v;
+  return col.missing;
+}
 const MISSING_DEFAULTS = { placeholders: false, label: "Not in library", max_placeholders: 50, grab: false, search: true, max_per_run: 5,
   radarr_profile: "", radarr_root: "", sonarr_profile: "", sonarr_root: "" };
 const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top rated", now_playing: "Now playing (movies)",
@@ -169,9 +175,10 @@ async function drawColNewMenu() {
 
 /* -------------------------------------------------------------- the editor */
 function colSeg(col, key, opts, sub) {
-  const obj = sub ? col[sub] : col;
-  return h("div", { class: "seg" }, opts.map(([v, t]) => h("button", { class: obj[key] === v ? "on" : "",
-    onclick: () => { obj[key] = v; markDirty(); drawCollections(); } }, t)));
+  // Look the object up on click: a redraw may have replaced col[sub] since this was drawn.
+  const obj = () => (sub ? col[sub] : col);
+  return h("div", { class: "seg" }, opts.map(([v, t]) => h("button", { class: obj()[key] === v ? "on" : "",
+    onclick: () => { obj()[key] = v; markDirty(); drawCollections(); } }, t)));
 }
 function colInput(obj, key, attrs = {}, redraw = false) {
   const x = h(attrs.textarea ? "textarea" : "input", { type: "text", ...attrs, textarea: null });
@@ -314,11 +321,14 @@ function drawColEditor() {
       rows.push(listOrder(col));
     }
     if (readByUs(col)) {
-      col.missing = { ...MISSING_DEFAULTS, ...(col.missing || {}) };
+      missingOf(col);
       rows.push(h("div", { class: "row" }, h("label", {}, "Holds"), colSeg(col, "placeholders", [[false, "What's on Silo"], [true, "The whole list"]], "missing")));
       rows.push(h("p", { class: "helptext" }, col.missing.placeholders
         ? "Titles you don't have yet are in it too, as placeholders labelled under Missing titles below. They turn into the real title when it arrives."
         : "Only the list's titles you already have. The rest are listed under Not on Silo."));
+      if (col.missing.placeholders && !(S.cfg.sources.placeholders || {}).enabled)
+        rows.push(h("p", { class: "warn" }, "Titles you don't have need Coming soon placeholders, which aren't set up yet. Until then only what's on Silo goes in. ",
+          h("a", { href: "/settings/placeholders" }, "Set up Coming soon")));
     }
     rows.push(listEvery(col));
     rows.push(h("div", { class: "row" }, h("label", {}, "Keep"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }),
@@ -599,7 +609,7 @@ function arrPickers(M, app, name) {
       sel(`${app}_root`, o.roots.map((r) => [r.path, r.path]), "Folder")));
 }
 function missingSection(col, tick) {
-  const M = (col.missing = { ...MISSING_DEFAULTS, ...(col.missing || {}) });
+  const M = missingOf(col);
   const st = C.status[col.id] || {};
   const ph = S.cfg.sources.placeholders || {};
   const radarr = S.cfg.sources.radarr?.enabled, sonarr = S.cfg.sources.sonarr?.enabled;
