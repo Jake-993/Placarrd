@@ -516,6 +516,17 @@ input[type=checkbox] { accent-color: var(--accent); }
 .col-grid figcaption { display: grid; gap: 1px; margin-top: 6px; font-size: 12px; }
 .col-grid figcaption span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col-grid .why { font-size: 11px; }
+.list-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; max-width: none; }
+.list-note p { margin: 0; }
+.list-note .btn { margin-left: auto; }
+#colPreview .people { list-style: none; margin: 4px 14px 14px; padding: 0; border: 1px solid var(--line); border-radius: 6px; }
+#colPreview .people li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--line); }
+#colPreview .people li:first-child { border-top: 0; }
+#colPreview .people .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#colPreview details.missing { margin: 0 14px 20px; color: var(--muted); }
+#colPreview details.missing summary { cursor: pointer; padding: 6px 0; color: var(--text); }
+#colPreview details.missing ol { margin: 4px 0 0; padding-left: 22px; columns: 2 220px; column-gap: 24px; font-size: 13px; }
+#colPreview details.missing li { break-inside: avoid; padding: 2px 0; }
 .lib-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
 .lib-checks .helptext { flex-basis: 100%; margin-top: 2px; }
 #newColMenu { min-width: 330px; }
