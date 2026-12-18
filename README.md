@@ -19,6 +19,7 @@ All of them are optional. Titles are matched across services by TMDB, TVDB and I
 | **Tautulli** | Plex plays, viewers and most-watched rank over a window you set |
 | **Tracearr** | Plays, viewers, rank and last watched, across Plex, Jellyfin, Emby and Silo |
 | **TMDB** | Position on TMDB's daily or weekly trending list |
+| **Coming soon placeholders** | Puts titles that aren't out yet on Silo (see below) |
 
 ## Overlays
 
@@ -46,6 +47,29 @@ The designer previews your real library titles using their real data. It tells y
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.
 
 **Sharing designs.** **Share → Export** saves one overlay, or all of them, as a `.placarrd.json` file with its images inside. **Share → Import** adds overlays from someone else's file. Imported files are cleaned before use, so a shared file can't run code in your browser.
+
+## Coming soon placeholders
+
+Silo only shows what's on disk, so Placarrd can put a title there before it's out. On each run it looks for **monitored Radarr movies and Sonarr shows with nothing downloaded** that come out within the next 90 days (you can change this). For each one it writes a 10-second "Coming soon" clip into a placeholder folder:
+
+```
+/placeholders/movies/Title (2027) {tmdb-123}/Title (2027) {tmdb-123} {edition-Coming Soon}.mp4
+/placeholders/tv/Title (2027) {tvdb-456}/Specials/Title S00E01 - Coming Soon.mp4
+```
+
+Silo matches them by the id in the folder name, so they get the right poster and details. Once Silo has scanned them they're ordinary titles, and the **Coming soon** starter overlay puts *Coming soon · On digital Sun 27 Dec* (or *In cinemas*, *On disc*, *Premieres*) on their posters. You can design your own with the *Is a coming-soon placeholder*, *Days until it comes out* and *How it comes out* rules.
+
+When Radarr or Sonarr has the real file, the placeholder folder is deleted and Silo drops it at its next library scan. Placarrd only ever deletes folders it made itself (each has a `.placarrd-placeholder` marker), and if Radarr or Sonarr can't be reached it leaves the existing placeholders alone.
+
+To set it up:
+
+1. Add two folders to Placarrd's container, for example `/mnt/media/placeholders/movies:/placeholders/movies` and `/mnt/media/placeholders/tv:/placeholders/tv`.
+2. Mount the same folders into Silo and add them as extra folders of your Movies and Shows libraries. Don't add them to Radarr or Sonarr.
+3. Turn on **Coming soon placeholders** in Settings (or in the setup wizard) and press **Save and test**.
+
+Optional: **Use the real trailer** swaps the stock clip for the title's trailer from YouTube (Radarr's trailer for movies, TMDB's for shows, which needs TMDB set up). It tries three a run and falls back to the stock clip if YouTube refuses.
+
+Placeholders don't count as *New on Silo*. Turning the feature off removes them all on the next run, and **Remove all placeholders** in Settings removes them straight away.
 
 ## Runs and safety
 

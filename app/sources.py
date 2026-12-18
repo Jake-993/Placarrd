@@ -89,6 +89,11 @@ FIELDS = {
         ("tmdb.trending_rank", "TMDB trending position", "number", "both", 7),
         ("tmdb.trending", "On TMDB trending", "bool", "both", True),
     ],
+    "placeholders": [
+        ("placeholder.active", "Is a coming-soon placeholder", "bool", "both", True),
+        ("placeholder.release_in", "Days until it comes out", "days_in", "both", 12),
+        ("placeholder.release_label", "How it comes out (In cinemas, On digital, On disc, Premieres)", "text", "both", "On digital"),
+    ],
 }
 TYPES = {k: t for group in FIELDS.values() for (k, _, t, _, _) in group}
 SAMPLES = {k: s for group in FIELDS.values() for (k, _, _, _, s) in group}
@@ -112,13 +117,25 @@ SOURCES = [
      "settings": [("api_key", "API key or read token", "secret", ""), ("window", "Trending window (day or week)", "text", "week"),
                   ("pages", "Pages to read (20 titles each)", "number", 3),
                   ("base_url", "API address", "text", "https://api.themoviedb.org")]},
+    {"key": "placeholders", "name": "Coming soon placeholders",
+     "help": "Add a folder for each to docker-compose (for example ./placeholders/movies:/placeholders/movies), "
+             "mount the same folders into Silo and add them to your Movies and Shows libraries. Don't add them to Radarr or Sonarr.",
+     "about": "Puts monitored Radarr and Sonarr titles that aren't out yet on Silo, with a Coming soon poster. "
+              "Each one is removed when the real file arrives.",
+     "settings": [("movies", "Movies (from Radarr)", "bool", True), ("shows", "New shows (from Sonarr)", "bool", True),
+                  ("movies_dir", "Movies folder", "text", "/placeholders/movies"),
+                  ("tv_dir", "Shows folder", "text", "/placeholders/tv"),
+                  ("days_ahead", "Days ahead", "number", 90),
+                  ("include_released", "Also titles already out but not downloaded yet", "bool", False),
+                  ("trailers", "Use the real trailer when it can be downloaded (YouTube)", "bool", False)]},
 ]
+KEEP_DEFAULT = {"window", "base_url", "movies_dir", "tv_dir"}  # text settings that start filled in
 
 
 def default_source_settings() -> dict:
     out = {}
     for s in SOURCES:
-        out[s["key"]] = {"enabled": False, **{k: d if t != "text" or k in ("window", "base_url") else "" for k, _, t, d in s["settings"]}}
+        out[s["key"]] = {"enabled": False, **{k: d if t != "text" or k in KEEP_DEFAULT else "" for k, _, t, d in s["settings"]}}
     return out
 
 
@@ -469,8 +486,14 @@ def fetch_tmdb(c: dict, clock: Clock) -> Index:
     return idx
 
 
+def fetch_placeholders(c: dict, clock: Clock) -> Index:
+    from . import placeholders
+    return placeholders.fetch(c, clock)
+
+
 FETCHERS = {"sonarr": fetch_sonarr, "radarr": fetch_radarr, "maintainerr": fetch_maintainerr,
-            "tautulli": fetch_tautulli, "tracearr": fetch_tracearr, "tmdb": fetch_tmdb}
+            "tautulli": fetch_tautulli, "tracearr": fetch_tracearr, "tmdb": fetch_tmdb,
+            "placeholders": fetch_placeholders}
 
 
 def gather(settings: dict, tz: str) -> tuple[dict, dict]:

@@ -1187,7 +1187,9 @@ function drawSettings() {
     const secEl = h("div", { class: "set-sec" + (conf.enabled ? "" : " disabled") });
     const sw = h("button", { class: "switch" + (conf.enabled ? " on" : ""), onclick: () => { conf.enabled = !conf.enabled; markDirty(); drawSettings(); } });
     secEl.append(...[h("h2", { class: "src-head" }, s.name, sw), h("p", { class: "about" }, s.about),
-      s.settings.map(([k, lab, t]) => field(conf, k, lab, t)), testBtn(s.key)].flat(Infinity).filter(Boolean));
+      s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
+      s.key === "placeholders" ? h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, s.help)) : null,
+      testBtn(s.key), s.key === "placeholders" ? placeholderList() : null].flat(Infinity).filter(Boolean));
     g.append(secEl);
   }
   g.append(h("div", { class: "set-sec" }, h("h2", {}, "Schedule"),
@@ -1196,6 +1198,24 @@ function drawSettings() {
     field(c.schedule, "every_hours", "Also check every", "number", "Hours. 0 turns it off. Unchanged posters are never re-uploaded."),
     field(c.schedule, "enabled", "Run automatically", "bool"),
     c.schedule.armed ? null : h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, "Automatic runs start after you press Apply to Silo for the first time, so nothing is uploaded before you've checked the designs."))));
+}
+function placeholderList() {
+  // what's on Silo as a placeholder right now, and a way to take them all down
+  const box = h("div", { class: "frow" }, h("span"), h("div", { class: "hint" }, "Loading placeholders…"));
+  api("/api/placeholders").then((rows) => {
+    const when = (r) => r.release ? new Date(r.release).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "out now";
+    const list = h("div", { class: "hint" }, rows.length
+      ? [h("div", {}, `${rows.length} on Silo now: `), h("div", {}, rows.slice(0, 12).map((r) => `${r.title}${r.year ? ` (${r.year})` : ""}, ${when(r)}`).join(" · ") + (rows.length > 12 ? ` · +${rows.length - 12} more` : ""))]
+      : "None made yet. They're added on the next run (after your first Apply to Silo).");
+    const rm = rows.length ? h("button", { class: "btn ghost", style: "margin-top:8px", onclick: async () => {
+      if (!confirm(`Delete all ${rows.length} placeholder folders? Turn placeholders off first if you don't want them made again on the next run.`)) return;
+      const r = await api("/api/placeholders/remove", { method: "POST" }).catch((e) => ({ ok: false, detail: e.message }));
+      toast(r.ok ? `Removed ${r.removed} placeholders` : "Couldn't remove them: " + r.detail, !r.ok);
+      drawSettings();
+    } }, "Remove all placeholders") : null;
+    box.replaceChildren(h("span"), h("div", {}, list, rm));
+  }).catch(() => box.remove());
+  return box;
 }
 async function checkConn() {
   const r = await api("/api/check").catch(() => ({}));

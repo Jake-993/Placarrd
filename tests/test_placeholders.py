@@ -1,0 +1,218 @@
+"""Coming-soon placeholders: what gets made, what gets removed, and what's never touched."""
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import placeholders as ph, sources, store  # noqa: E402
+from app.designs import default_overlays  # noqa: E402
+from app.templating import choose  # noqa: E402
+
+NOW = datetime.now(timezone.utc)
+D = lambda d: (NOW + timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path / "data")
+    movies, tv = tmp_path / "ph" / "movies", tmp_path / "ph" / "tv"
+    movies.mkdir(parents=True)
+    tv.mkdir(parents=True)
+    arr = {
+        "movie": [
+            {"title": "Soon: Part 2", "year": 2027, "tmdbId": 11, "imdbId": "tt11", "monitored": True, "hasFile": False,
+             "inCinemas": D(-30), "digitalRelease": D(12)},
+            {"title": "In Cinemas", "year": 2027, "tmdbId": 12, "monitored": True, "hasFile": False, "inCinemas": D(3)},
+            {"title": "Far Away", "year": 2028, "tmdbId": 13, "monitored": True, "hasFile": False, "digitalRelease": D(300)},
+            {"title": "Unmonitored", "year": 2027, "tmdbId": 14, "monitored": False, "hasFile": False, "digitalRelease": D(5)},
+            {"title": "Already here", "year": 2026, "tmdbId": 15, "monitored": True, "hasFile": True, "digitalRelease": D(5)},
+            {"title": "Out, not grabbed", "year": 2025, "tmdbId": 16, "monitored": True, "hasFile": False, "digitalRelease": D(-40)},
+            {"title": "No dates", "year": 2029, "tmdbId": 17, "monitored": True, "hasFile": False},
+        ],
+        "series": [
+            {"title": "New Show", "year": 2027, "tvdbId": 21, "tmdbId": 210, "monitored": True, "firstAired": D(20),
+             "statistics": {"episodeFileCount": 0}},
+            {"title": "Old Show", "year": 2019, "tvdbId": 22, "monitored": True, "firstAired": D(-2000),
+             "statistics": {"episodeFileCount": 30}},
+            {"title": "Upcoming/no date", "year": 2027, "tvdbId": 23, "monitored": True, "status": "upcoming",
+             "statistics": {"episodeFileCount": 0}},
+        ],
+    }
+    fail = set()
+
+    def fake_get(s, url, **params):
+        if "radarr" in url:
+            if "radarr" in fail:
+                raise RuntimeError("radarr: HTTP 500")
+            return arr["movie"]
+        return arr["series"]
+    monkeypatch.setattr(ph, "_get", fake_get)
+    cfg = store.load_config()
+    cfg["timezone"] = "UTC"
+    cfg["sources"]["radarr"].update(enabled=True, url="http://radarr", api_key="k")
+    cfg["sources"]["sonarr"].update(enabled=True, url="http://sonarr", api_key="k")
+    cfg["sources"]["placeholders"].update(enabled=True, movies_dir=str(movies), tv_dir=str(tv))
+    store.save_config(cfg)
+    return store.load_config(), movies, tv, arr, fail
+
+
+def test_defaults_and_meta():
+    d = sources.default_source_settings()["placeholders"]
+    assert d["enabled"] is False and d["movies_dir"] == "/placeholders/movies" and d["tv_dir"] == "/placeholders/tv"
+    assert d["days_ahead"] == 90 and d["trailers"] is False
+
+
+def test_makes_the_right_placeholders(env):
+    cfg, movies, tv, _, _ = env
+    c = ph.sync(cfg)
+    assert c["created"] == 3
+    st = ph.load_state()
+    assert set(st) == {"movie:11", "movie:12", "series:21"}
+    f = movies / "Soon Part 2 (2027) {tmdb-11}"
+    assert (f / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4").stat().st_size == ph.CLIP.stat().st_size
+    assert (f / ph.MARKER).is_file()
+    assert (tv / "New Show (2027) {tvdb-21}" / "Specials" / "New Show S00E01 - Coming Soon.mp4").is_file()
+    assert st["movie:11"]["release_type"] == "digital"   # cinema date is past, digital is next
+    assert st["movie:12"]["release_type"] == "cinema"
+
+
+def test_include_released(env):
+    cfg, *_ = env
+    cfg["sources"]["placeholders"]["include_released"] = True
+    ph.sync(cfg)
+    assert "movie:16" in ph.load_state() and "movie:17" not in ph.load_state()
+
+
+def test_removed_when_the_real_file_arrives(env):
+    cfg, movies, _, arr, _ = env
+    ph.sync(cfg)
+    arr["movie"][0]["hasFile"] = True
+    c = ph.sync(cfg)
+    assert c["removed"] == 1 and "movie:11" not in ph.load_state()
+    assert not (movies / "Soon Part 2 (2027) {tmdb-11}").exists()
+    assert (movies / "In Cinemas (2027) {tmdb-12}").exists()
+
+
+def test_kept_when_radarr_is_down(env):
+    cfg, movies, _, arr, fail = env
+    ph.sync(cfg)
+    fail.add("radarr")
+    arr["series"][0]["statistics"]["episodeFileCount"] = 1
+    ph.sync(cfg)
+    st = ph.load_state()
+    assert "movie:11" in st and "movie:12" in st   # unknown: left alone
+    assert "series:21" not in st                     # Sonarr answered: show has a file now
+
+
+def test_switching_off_removes_them(env):
+    cfg, movies, tv, _, _ = env
+    ph.sync(cfg)
+    cfg["sources"]["placeholders"]["enabled"] = False
+    ph.sync(cfg)
+    assert ph.load_state() == {}
+    assert list(movies.iterdir()) == [] and list(tv.iterdir()) == []
+
+
+def test_never_deletes_folders_it_didnt_make(env, tmp_path):
+    cfg, movies, _, arr, _ = env
+    ph.sync(cfg)
+    folder = movies / "Soon Part 2 (2027) {tmdb-11}"
+    (folder / ph.MARKER).unlink()           # someone else's folder now
+    st = ph.load_state()
+    st["movie:99"] = {"kind": "movie", "title": "Escape", "path": str(tmp_path / "data")}  # outside the roots
+    ph.save_state(st)
+    arr["movie"][0]["hasFile"] = True
+    ph.sync(cfg)
+    assert folder.exists() and (tmp_path / "data").exists()
+
+
+def test_missing_root_is_reported_not_created(env, tmp_path):
+    cfg, *_ = env
+    cfg["sources"]["placeholders"]["movies_dir"] = str(tmp_path / "nope")
+    said = []
+    ph.sync(cfg, say=said.append)
+    assert not (tmp_path / "nope").exists()
+    assert any("doesn't exist" in s for s in said)
+
+
+def test_dry_run_touches_nothing(env):
+    cfg, movies, _, _, _ = env
+    said = []
+    c = ph.sync(cfg, dry=True, say=said.append)
+    assert c["created"] == 3 and list(movies.iterdir()) == [] and ph.load_state() == {}
+
+
+def test_fields_and_starter_overlay(env):
+    cfg, *_ = env
+    ph.sync(cfg)
+    idx = ph.fetch(cfg["sources"]["placeholders"], sources.Clock("UTC"))
+    f = idx.get({"tmdb_id": "11"}, "movie")
+    assert f["placeholder.active"] is True and f["placeholder.release_in"] == 12
+    assert f["placeholder.release_label"] == "On digital"
+    assert idx.get({"tvdb_id": "21"}, "series")["placeholder.release_label"] == "Premieres"
+    assert idx.get({"tmdb_id": "210"}, "series")["placeholder.active"] is True
+    assert not idx.get({"tmdb_id": "11"}, "series")  # kinds don't mix
+    # the starter overlay wins the bottom band over the digital countdown
+    fields = {**f, "radarr.digital_in": 12, "silo.title": "Soon"}
+    names = [o["name"] for o in choose(default_overlays(), fields, "movie")]
+    assert "Coming soon" in names and "Digital release countdown" not in names
+    assert "On its way" in [o["name"] for o in choose(default_overlays(), {"placeholder.active": True}, "movie")]
+
+
+def test_existing_installs_get_the_overlay_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    cfg = store.load_config()
+    cfg["overlays"] = [o for o in cfg["overlays"] if o["name"] not in ("Coming soon", "On its way")]
+    store.save_config(cfg)
+    assert not any(o["name"] == "Coming soon" for o in store.load_config()["overlays"])
+    cfg = store.load_config()
+    cfg["sources"]["placeholders"]["enabled"] = True
+    store.save_config(cfg)
+    cfg = store.load_config()
+    assert cfg["overlays"][0]["name"] == "Coming soon" and cfg["coming_soon_added"]
+    cfg["overlays"] = cfg["overlays"][2:]   # they deleted them: don't bring them back
+    store.save_config(cfg)
+    assert not any(o["name"] == "Coming soon" for o in store.load_config()["overlays"])
+
+
+def test_trailer_failure_keeps_the_stock_clip(env, monkeypatch):
+    cfg, movies, *_ = env
+    cfg["sources"]["placeholders"]["trailers"] = True
+    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest: False)
+    ph.sync(cfg)
+    vid = movies / "Soon Part 2 (2027) {tmdb-11}" / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4"
+    assert vid.stat().st_size == ph.CLIP.stat().st_size
+
+
+def test_trailer_used_when_downloaded(env, monkeypatch):
+    cfg, movies, _, arr, _ = env
+    cfg["sources"]["placeholders"]["trailers"] = True
+    arr["movie"][0]["youTubeTrailerId"] = "abc"
+    got = []
+
+    def fake(vid, dest):
+        got.append(vid)
+        dest.write_bytes(b"x" * 60000)
+        return True
+    monkeypatch.setattr(ph, "fetch_trailer", fake)
+    c = ph.sync(cfg)
+    assert got == ["abc"] and c["trailers"] == 1
+    ph.sync(cfg)
+    assert got == ["abc"]  # not fetched again
+
+
+def test_test_button(env, tmp_path):
+    cfg, *_ = env
+    r = ph.test(cfg)
+    assert r["ok"] and "2 movies and 1 show" in r["detail"], r
+    cfg["sources"]["placeholders"]["tv_dir"] = str(tmp_path / "missing")
+    assert "doesn't exist" in ph.test(cfg)["detail"]
+    cfg["sources"]["radarr"]["enabled"] = cfg["sources"]["sonarr"]["enabled"] = False
+    assert "Radarr or Sonarr" in ph.test(cfg)["detail"]
+
+
+def test_names_are_safe():
+    assert ph.clean_name('A/B: "C"? {x}') == "AB C x"
+    assert ph.clean_name("..") == "Untitled"
