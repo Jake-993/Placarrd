@@ -185,6 +185,15 @@ async def main():
         await pg.click("#libPreview button:has-text('Open in designer')"); await pg.wait_for_timeout(800)
         expect(await pg.locator("#view-designer.on").count() == 1, "open in designer")
 
+        print("service status")
+        expect(await pg.locator(".conn .conn-sum").count() == 1, "services collapse into one status item")
+        expect(await pg.locator(".conn .conn-bad:not(.conn-badn)").count() == await pg.evaluate("Object.values(S.conn).filter(v => !v.ok).length"),
+               "each failing service is named beside it")
+        await pg.hover(".conn-sum"); await pg.wait_for_timeout(300)
+        expect(await pg.locator(".conn-pop.open .conn-row").count() == await pg.evaluate("Object.keys(S.conn).length"), "hovering lists every service")
+        await pg.mouse.move(600, 700); await pg.wait_for_timeout(400)
+        expect(await pg.locator(".conn-pop.open").count() == 0, "the list closes when the pointer leaves")
+
         print("settings")
         await pg.click(".tabs button[data-view=settings]"); await pg.wait_for_timeout(500)
         await pg.click(".set-link[data-page=tmdb]"); await pg.wait_for_timeout(400)
