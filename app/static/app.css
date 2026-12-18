@@ -335,6 +335,24 @@ input[type=checkbox] { accent-color: var(--accent); }
 .insert select { min-width: 0; }
 .src-head { display: flex; align-items: center; gap: 10px; }
 .src-head .switch { margin-left: auto; }
+/* Settings → Coming soon: what's on Silo now */
+.ph-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: var(--muted); }
+.ph-bar b { color: var(--text); font-weight: 600; }
+.ph-bar .btn { margin-left: auto; padding: 3px 10px; font-size: 12px; }
+.ph-table { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+.ph-table th { text-align: left; font-family: PNarrow, var(--ui); font-weight: 700; text-transform: uppercase; letter-spacing: .1em; font-size: 10.5px; color: var(--dim); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line2); }
+.ph-table td { padding: 4px 8px 4px 0; border-bottom: 1px solid #1d1b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: baseline; }
+.ph-table th:nth-child(2), .ph-table td:nth-child(2) { width: 62px; }
+.ph-table th:nth-child(3), .ph-table td:nth-child(3) { width: 104px; }
+.ph-table th:nth-child(4), .ph-table td:nth-child(4) { width: 168px; padding-right: 0; }
+.ph-table tbody tr:hover { background: var(--raise); }
+.ph-title .yr { margin-left: 6px; }
+.ph-why { margin-left: 8px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); border: 1px solid var(--line2); border-radius: 2px; padding: 0 4px; }
+.ph-kind, .ph-type { color: var(--muted); }
+.ph-date { font-variant-numeric: tabular-nums; }
+.ph-date span { color: var(--dim); margin-left: 8px; }
+.ph-more { margin-top: 6px; padding-left: 0; color: var(--accent); }
+.ph-more:hover { border-color: transparent; text-decoration: underline; color: var(--accent); }
 .set-sec .about { color: var(--muted); margin: -6px 0 12px; font-size: 12px; max-width: 620px; }
 .set-sec.disabled .frow, .set-sec.disabled .test-row { opacity: .4; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -800,6 +818,12 @@ details.missing li:hover .block-btn, details.missing li .block-btn:focus-visible
   .wiz-made > div { width: calc((100% - 30px) / 4); }
   .step-ask { margin-left: 0; }
   .sub-rows { margin-left: 2px; padding-left: 10px; }
+  /* Coming soon list: drop Type and the "in N days" note so titles keep their room */
+  .ph-table th:nth-child(2), .ph-table td:nth-child(2) { display: none; }
+  .ph-table th:nth-child(4), .ph-table td:nth-child(4) { width: 92px; }
+  .ph-date span, .ph-why { display: none; }
+  .ph-bar { flex-wrap: wrap; }
+  .ph-table .ph-more, .ph-list .ph-more { padding: 8px 0; }
   .col-wiz .wiz-cards { grid-template-columns: 1fr; }
   .label-eg { align-items: flex-start; }
 }
