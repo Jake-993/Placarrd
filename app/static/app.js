@@ -1967,6 +1967,7 @@ function currentPath() {
   if (v === "settings") return `/settings/${enc(settingsPage(S.setSec).key)}`;
   if (v === "collections") {
     if (C.tab === "rows") return `/collections/rows/${enc(C.rowsScope || "home")}`;
+    if (C.tab === "block") return "/collections/blocklist";
     const c = curCol(); return `/collections${c ? "/" + enc(colSlug(c)) : ""}`;
   }
   return "/" + v;
@@ -2005,6 +2006,7 @@ async function applyRoute() {
       show("library");
     } else if (view === "collections") {
       if (a === "rows") { C.tab = "rows"; C.rowsScope = b || "home"; }
+      else if (a === "blocklist") C.tab = "block";
       else {
         C.tab = "edit";
         const c = a && findCol(a);
