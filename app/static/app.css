@@ -470,6 +470,24 @@ input[type=checkbox] { accent-color: var(--accent); }
 #newColMenu { min-width: 330px; }
 #newColMenu .why { margin-left: auto; font-size: 11px; color: var(--dim); white-space: nowrap; }
 .col-editor .row select { flex: 1; min-width: 0; }
+.col-tabs { margin-left: 24px; align-self: center; }
+.col-rows { flex: 1; overflow: auto; }
+.rows-bar { padding: 14px 28px 4px; display: flex; }
+.rowlist { list-style: none; margin: 8px 28px 14px; padding: 0; max-width: 760px; border: 1px solid var(--line); border-radius: 3px; }
+.rowlist li { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.rowlist li:last-child { border-bottom: 0; }
+.rowlist li[draggable] { cursor: grab; }
+.rowlist li.dragging { opacity: .45; }
+.rowlist li.off .nm { color: var(--dim); }
+.rowlist li.ours { box-shadow: inset 2px 0 0 var(--accent); }
+.rowlist .grip { color: var(--dim); letter-spacing: -2px; font-size: 12px; }
+.rowlist .nm { flex: 1; font-weight: 600; }
+.rowlist .star { min-width: 64px; text-align: left; }
+.rowlist .star.on { color: var(--accent); }
+.rowlist .mv { display: flex; }
+.rowlist .empty-li { color: var(--muted); cursor: default; }
+.daymonth { display: inline-flex; gap: 4px; }
+.daymonth select { width: auto; }
 
 /* ---------------------------------------------------------------- phones
    Up to 820px wide (phones and portrait tablets) every page becomes one scrolling column: the header sticks to the top with the
@@ -577,6 +595,18 @@ input[type=checkbox] { accent-color: var(--accent); }
   .col-preview { overflow: visible; }
   .col-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 14px 10px; }
   #newColMenu { min-width: 0; width: calc(100vw - 24px); }
+  .col-tabs { margin-left: 0; flex: 1 0 100%; }
+  .col-tabs button { flex: 1; }
+  .collections:has(#colRows:not([style*="none"])) .rail { display: none; } /* the list strip is for the Collections tab */
+  .col-rows { overflow: visible; }
+  .rows-bar { padding: 12px 14px 4px; overflow-x: auto; }
+  .rowlist { margin: 8px 14px 14px; }
+  .rowlist li { flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; }
+  .rowlist .grip { display: none; }
+  .rowlist .nm { flex: 1 0 100%; }
+  .rowlist .mv { margin-left: auto; }
+  .rowlist .mv .tool { padding: 6px 12px; }
+  #colRows > .helptext { padding: 0 14px 20px !important; }
 
   /* activity */
   .counts { flex-wrap: wrap; padding: 0 14px; }

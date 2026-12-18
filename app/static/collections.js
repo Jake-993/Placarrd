@@ -1,7 +1,7 @@
 /* Placarrd — Collections page. Uses the helpers and state from app.js. */
 "use strict";
 
-const C = { id: null, starters: null, status: {}, libs: null, libErr: "" };
+const C = { id: null, starters: null, status: {}, libs: null, libErr: "", tab: "edit", rowsScope: "home" };
 const cols = () => (S.cfg.collections ||= []);
 const curCol = () => cols().find((c) => c.id === C.id) || cols()[0];
 function colSlug(c) {
@@ -17,8 +17,12 @@ function newCollection(p = {}) {
   return { id: uid(), name: "New collection", kind: "rules", enabled: true, applies: "both", match: "all",
     conditions: [{ field: "", op: "lte", value: "" }], sort: { field: "", dir: "asc" }, limit: 50, libraries: [],
     show_in_tab: true, hide_empty: true, description: "",
+    rows: { home: false, library_pages: false, hero: false, size: 20, title: "" },
+    window: { mode: "always", ranges: [], days: [] },
     ...JSON.parse(JSON.stringify(p)),
-    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", ...(p.list || {}) } };
+    list: { provider: "tmdb", preset: "trending", media_type: "all", time_window: "day", url: "", schedule: "daily", ...(p.list || {}) },
+    rows: { home: false, library_pages: false, hero: false, size: 20, title: "", ...(p.rows || {}) },
+    window: { mode: "always", ranges: [], days: [], ...(p.window || {}) } };
 }
 
 /* ------------------------------------------------- what a collection holds */
@@ -47,10 +51,25 @@ function pickTitles(col, rows) {
   return lim ? out.slice(0, lim) : out;
 }
 
+function windowOpen(col, today = new Date()) {
+  const w = col.window || {};
+  if (w.mode === "weekdays") return (w.days || []).includes((today.getDay() + 6) % 7);
+  if (w.mode === "dates") {
+    const md = (today.getMonth() + 1) * 100 + today.getDate();
+    return (w.ranges || []).some((r) => {
+      const [sd, sm] = r.start.split("-").map(Number), [ed, em] = r.end.split("-").map(Number);
+      const a = sm * 100 + sd, b = em * 100 + ed;
+      return a <= b ? a <= md && md <= b : md >= a || md <= b;
+    });
+  }
+  return true;
+}
+
 /* ---------------------------------------------------------------- the rail */
 function colSummary(col) {
   const st = C.status[col.id] || {};
   if (!col.enabled) return "Off";
+  if (col.window && col.window.mode !== "always" && !windowOpen(col)) return "Not showing today";
   if (col.kind === "list") {
     const what = col.list.provider === "tmdb" ? `TMDB ${TMDB_PRESETS[col.list.preset] || col.list.preset}` : col.list.provider === "mdblist" ? "MDBList list" : "TMDB list";
     return `${what} · synced by Silo`;
@@ -64,7 +83,7 @@ function drawColRail() {
   for (const col of cols()) {
     const sw = h("button", { class: "switch" + (col.enabled ? " on" : ""), title: col.enabled ? "On" : "Off", onclick: (e) => {
       e.stopPropagation(); col.enabled = !col.enabled; markDirty(); drawCollections(); } });
-    ol.append(h("li", { class: (col.id === C.id ? "on" : "") + (col.enabled ? "" : " off"), onclick: () => { C.id = col.id; drawCollections(); syncUrl(true); } },
+    ol.append(h("li", { class: (col.id === C.id ? "on" : "") + (col.enabled ? "" : " off"), onclick: () => { C.id = col.id; C.tab = "edit"; drawCollections(); syncUrl(true); } },
       h("span", { class: "nm" }, col.name), sw, h("span", { class: "eg" }, colSummary(col))));
   }
   if (!cols().length) ol.append(h("li", { class: "empty-li" }, h("span", { class: "eg" }, "No collections yet")));
@@ -149,8 +168,9 @@ function sortOptions(col) {
 }
 async function loadSiloLibraries() {
   if (C.libs || C.libErr) return;
+  if (!S.cfg.silo?.url) { C.libErr = "Silo isn't set up yet"; return; }  // don't ask the server for what it can't have
   try { C.libs = await api("/api/silo/libraries"); } catch (e) { C.libErr = e.message; }
-  if (S.view === "collections") drawColEditor();
+  if (S.view === "collections") { drawColEditor(); if (C.tab === "rows") drawRowsTab(); }
 }
 function libraryPicker(col) {
   if (!C.libs) return h("p", { class: "helptext" }, C.libErr ? `Couldn't read Silo's libraries: ${C.libErr}` : "Loading Silo's libraries…");
@@ -217,14 +237,55 @@ function drawColEditor() {
       h("p", { class: "helptext" }, "Silo reads this list itself on that schedule and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again.")));
   }
 
-  const tick = (key, label, help) => h("label", { class: "check", title: help || "" },
-    h("input", { type: "checkbox", checked: !!col[key], onchange: (e) => { col[key] = e.target.checked; markDirty(); drawCollections(); } }), label);
+  const tick = (obj, key, label, help) => h("label", { class: "check", title: help || "" },
+    h("input", { type: "checkbox", checked: !!obj[key], onchange: (e) => { obj[key] = e.target.checked; markDirty(); drawCollections(); } }), label);
+  col.rows ||= { home: false, library_pages: false, hero: false, size: 20, title: "" };
+  col.window ||= { mode: "always", ranges: [], days: [] };
+  const R = col.rows;
+  const anyRow = R.home || R.library_pages;
   box.append(sec("On Silo",
     h("div", { class: "row" }, h("label", {}, "Libraries")), libraryPicker(col),
     h("div", { style: "margin-top:10px;display:grid;gap:8px" },
-      tick("show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo."),
-      col.kind === "rules" ? tick("hide_empty", "Hide it while nothing matches") : null),
-    h("p", { class: "helptext" }, "Home and library rows for collections come in the next update.")));
+      tick(col, "show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo, unless a row shows it."),
+      col.kind === "rules" ? tick(col, "hide_empty", "Hide it while nothing matches") : null)));
+  box.append(sec("Rows",
+    h("div", { style: "display:grid;gap:8px" },
+      tick(R, "home", "A row on Home"),
+      tick(R, "library_pages", "A row on its library pages"),
+      anyRow ? tick(R, "hero", "Make it the hero banner at the top", "Silo has one hero banner per page, so this takes over from the current one.") : null),
+    anyRow ? h("div", { class: "row", style: "margin-top:10px" }, h("label", {}, "Row name"), colInput(R, "title", { placeholder: col.name })) : null,
+    anyRow ? h("div", { class: "row" }, h("label", {}, "Show"), colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles in the row")) : null,
+    h("p", { class: "helptext" }, anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
+  box.append(sec("When it shows", windowEditor(col)));
+}
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function dayMonth(obj, key) {
+  const [d, m] = String(obj[key] || "01-01").split("-").map(Number);
+  const ds = h("select", {}, Array.from({ length: 31 }, (_, i) => h("option", { value: i + 1, selected: i + 1 === d }, String(i + 1))));
+  const ms = h("select", {}, MONTH_NAMES.map((n, i) => h("option", { value: i + 1, selected: i + 1 === m }, n)));
+  const upd = () => { obj[key] = `${String(ds.value).padStart(2, "0")}-${String(ms.value).padStart(2, "0")}`; markDirty(); drawColRail(); };
+  ds.onchange = upd; ms.onchange = upd;
+  return h("span", { class: "daymonth" }, ds, ms);
+}
+function windowEditor(col) {
+  const W_ = col.window;
+  const out = [h("div", { class: "row" }, h("label", {}, "Show it"), colSeg(col, "mode", [["always", "Always"], ["dates", "Between dates"], ["weekdays", "On certain days"]], "window"))];
+  if (W_.mode === "dates") {
+    W_.ranges ||= [];
+    if (!W_.ranges.length) W_.ranges.push({ start: "01-12", end: "31-12" });
+    W_.ranges.forEach((r, i) => out.push(h("div", { class: "row" }, h("label", {}, i ? "or" : "From"), dayMonth(r, "start"), h("span", { class: "why" }, "to"), dayMonth(r, "end"),
+      W_.ranges.length > 1 ? h("button", { class: "tool", onclick: () => { W_.ranges.splice(i, 1); markDirty(); drawCollections(); } }, "Remove") : null)));
+    out.push(h("button", { class: "btn ghost", style: "margin-top:8px", onclick: () => { W_.ranges.push({ start: "01-01", end: "07-01" }); markDirty(); drawCollections(); } }, "Add dates"));
+    out.push(h("p", { class: "helptext" }, "Every year. A range can run over New Year (20 Dec to 2 Jan)."));
+  }
+  if (W_.mode === "weekdays") {
+    const set = new Set(W_.days || []);
+    out.push(h("div", { class: "lib-checks" }, DAY_NAMES.map((n, i) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: set.has(i), onchange: (e) => {
+      if (e.target.checked) set.add(i); else set.delete(i); W_.days = [...set].sort(); markDirty(); drawColRail(); } }), n))));
+  }
+  if (W_.mode !== "always") out.push(h("p", { class: "helptext" }, "Outside these times the collection is hidden and its rows are switched off. Days follow the time zone in Settings."));
+  return out;
 }
 function drawColPreview() {
   const box = $("#colPreview");
@@ -260,7 +321,72 @@ function drawColPreview() {
   box.append(grid);
   if (got.length > 120) box.append(h("p", { class: "helptext", style: "padding:0 14px 14px" }, `And ${got.length - 120} more.`));
 }
+/* ------------------------------------------------------ rows on Silo's pages */
+async function drawRowsTab() {
+  const box = $("#colRows");
+  box.innerHTML = "";
+  const pages = [["home", "Home"], ...(C.libs || []).map((l) => [l.id, l.name])];
+  box.append(h("div", { class: "rows-bar" }, h("div", { class: "seg" }, pages.map(([k, n]) => h("button", { class: C.rowsScope === k ? "on" : "",
+    onclick: () => { C.rowsScope = k; syncUrl(true); drawRowsTab(); } }, n)))));
+  const list = h("ol", { class: "rowlist" });
+  box.append(list, h("p", { class: "helptext", style: "padding:0 28px" },
+    "This is the order everyone sees on Silo, saved as soon as you drop a row. Placarrd's rows are switched on and off by their collection; Silo's own rows can be switched here. Each profile can still hide or move rows for itself."));
+  list.append(h("li", { class: "empty-li" }, "Loading…"));
+  const scope = C.rowsScope === "home" ? "home" : "library";
+  const q = scope === "home" ? "scope=home" : `scope=library&library_id=${encodeURIComponent(C.rowsScope)}`;
+  let data;
+  try { data = await api(`/api/collections/rows?${q}`); } catch (e) { list.innerHTML = ""; list.append(h("li", { class: "empty-li" }, `Couldn't read Silo's rows: ${e.message}`)); return; }
+  list.innerHTML = "";
+  if (!data.rows.length) list.append(h("li", { class: "empty-li" }, "No rows on this page yet."));
+  let dragged = null;
+  const order = () => $$("li[data-id]", list).map((li) => li.dataset.id);
+  const commit = async () => {
+    try { await api("/api/collections/rows/order", { method: "PUT", body: { scope, library_id: scope === "library" ? C.rowsScope : null, ordered_ids: order() } }); toast("Row order saved on Silo"); }
+    catch (e) { toast(e.message, true); drawRowsTab(); }
+  };
+  data.rows.forEach((r, i) => {
+    const col = r.collection && cols().find((c) => c.id === r.collection);
+    const star = h("button", { class: "tool star" + (r.featured ? " on" : ""), title: r.featured ? "The hero banner on this page" : "Make it the hero banner",
+      onclick: async () => {
+        try {
+          if (col) { col.rows.hero = !r.featured; await save(); }
+          await api(`/api/collections/rows/${encodeURIComponent(r.id)}`, { method: "PATCH", body: { featured: !r.featured } });
+          drawRowsTab();
+        } catch (e) { toast(e.message, true); }
+      } }, r.featured ? "★ Hero" : "☆");
+    const sw = col ? h("a", { href: "#", class: "why", onclick: (e) => { e.preventDefault(); C.tab = "edit"; C.id = col.id; drawCollections(); syncUrl(true); } }, "Edit collection")
+      : h("button", { class: "switch" + (r.enabled ? " on" : ""), title: r.enabled ? "On for everyone" : "Off", onclick: async () => {
+        try { await api(`/api/collections/rows/${encodeURIComponent(r.id)}`, { method: "PATCH", body: { enabled: !r.enabled } }); drawRowsTab(); } catch (e) { toast(e.message, true); } } });
+    const li = h("li", { "data-id": r.id, draggable: "true", class: (r.enabled ? "" : "off") + (col ? " ours" : "") },
+      h("span", { class: "grip", title: "Drag to move" }, "⋮⋮"),
+      h("span", { class: "nm" }, r.title),
+      h("span", { class: "tag" + (col ? " live" : "") }, col ? "Placarrd" : String(r.type || "Silo").replace(/_/g, " ")),
+      star, sw,
+      h("span", { class: "mv" },
+        h("button", { class: "tool", title: "Move up", disabled: i === 0, onclick: () => { const p = li.previousElementSibling; if (p) { list.insertBefore(li, p); commit(); } } }, "↑"),
+        h("button", { class: "tool", title: "Move down", disabled: i === data.rows.length - 1, onclick: () => { const n = li.nextElementSibling; if (n) { list.insertBefore(n, li); commit(); } } }, "↓")));
+    li.addEventListener("dragstart", (e) => { dragged = li; li.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
+    li.addEventListener("dragend", () => { li.classList.remove("dragging"); dragged = null; });
+    li.addEventListener("dragover", (e) => {
+      if (!dragged || dragged === li) return;
+      e.preventDefault();
+      const b = li.getBoundingClientRect();
+      list.insertBefore(dragged, e.clientY < b.top + b.height / 2 ? li : li.nextSibling);
+    });
+    li.addEventListener("drop", (e) => { e.preventDefault(); commit(); });
+    list.append(li);
+  });
+}
+function setColTab(tab) {
+  C.tab = tab;
+  $$("#colTabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  $("#view-collections .col-body").style.display = tab === "rows" ? "none" : "";
+  $("#colRows").style.display = tab === "rows" ? "" : "none";
+  if (tab === "rows") drawRowsTab();
+}
+
 function drawCollections() {
+  setColTab(C.tab || "edit");
   drawColRail(); drawColEditor(); drawColPreview();
   const n = cols().filter((c) => c.enabled).length;
   $("#colSub").textContent = n ? `${n} collection${n === 1 ? "" : "s"} on · synced to Silo on every run` : "Shelves of titles on Silo, kept up to date on every run.";
@@ -289,4 +415,5 @@ function initCollections() {
   $$("#view-collections .rail-tools button[data-col]").forEach((b) => (b.onclick = () => colAction(b.dataset.col)));
   $("#colSyncBtn").onclick = () => syncCollections(false);
   $("#colDryBtn").onclick = () => syncCollections(true);
+  $$("#colTabs button").forEach((b) => (b.onclick = () => { setColTab(b.dataset.tab); syncUrl(true); }));
 }
