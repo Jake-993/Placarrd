@@ -60,7 +60,8 @@ def default_config() -> dict:
         "schedule": {"enabled": True, "time": "04:30", "every_hours": 6},
         "overlays": default_overlays(),
         "setup_done": False,
-        "overlays_chosen": False,  # set once the wizard's overlay step is done (or skipped)
+        "overlays_chosen": False,
+        "coming_soon_added": False,  # set once the wizard's overlay step is done (or skipped)
         "palette": ["#E3A33C", "#C9432C", "#3E9C94", "#7A5CC2", "#F2EDE4", "#111111", "#2A2826"],
     }
 
@@ -102,8 +103,23 @@ def save_config(new: dict) -> dict:
                 section["api_key"] = old.get("api_key", "")
         if cur.get("schedule", {}).get("armed") and isinstance(new.get("schedule"), dict):
             new["schedule"]["armed"] = True  # a stale copy from the editor can't switch this back off
+        _add_coming_soon(new)
         _write("config.json", new)
         return load_config()
+
+
+def _add_coming_soon(cfg: dict) -> None:
+    """Installs from before placeholders existed get the Coming soon overlays the
+    first time placeholders are switched on. Once only, so deleting them sticks."""
+    on = ((cfg.get("sources") or {}).get("placeholders") or {}).get("enabled")
+    ovs = cfg.get("overlays")
+    if not on or cfg.get("coming_soon_added") or not isinstance(ovs, list):
+        return
+    cfg["coming_soon_added"] = True
+    if not any(str(c.get("field", "")).startswith("placeholder.") for o in ovs if isinstance(o, dict)
+               for c in o.get("conditions") or [] if isinstance(c, dict)):
+        from .designs import coming_soon_overlays
+        cfg["overlays"] = coming_soon_overlays() + ovs
 
 
 def public_config() -> dict:
