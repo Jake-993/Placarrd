@@ -253,6 +253,11 @@ def test_partial_runs(env):
     assert c.get("/api/v1/runs/current").json()["scope"].endswith("overlay")
 
 
+def test_cancel_when_idle(env):
+    _, c = env
+    assert c.post("/api/v1/runs/cancel").status_code == 409
+
+
 def test_settings(env):
     _, c = env
     s = c.get("/api/v1/settings").json()

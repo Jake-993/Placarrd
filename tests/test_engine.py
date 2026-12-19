@@ -430,3 +430,43 @@ def test_unchanged_title_with_thumbnail_backup_is_redone(env):
     assert all(v.get("full") for v in store.load_state().values())
     p.applied.clear()
     assert run()["unchanged"] == 2 and not p.applied
+
+
+def test_provider_poster_is_downloaded_when_silo_cannot_apply(env):
+    silo, data = env
+    run()
+    for c in ("a", "b"):
+        (store.DATA / "originals" / f"{c}.jpg").write_bytes(small_jpeg())
+    p = Providers(silo)
+    calls = []
+
+    def broken(cid, image):
+        calls.append(cid)
+        raise engine.ApiError("HTTP 500: Internal error — Failed to apply image", 500)
+    silo.apply_image = broken
+    silo.fetch_image = lambda image: jpeg((10, 10, 90))
+    data["tmdb_id"]["1"]["tracearr.rank"] = 4
+    data["tmdb_id"]["2"]["tracearr.rank"] = 5
+    s = run()
+    assert s["applied"] == 2 and len(calls) == 1, engine.RUN["log"]  # Silo's apply is tried once per run, not per title
+    assert Image.open(store.DATA / "originals" / "b.jpg").size == (500, 750)
+    assert sum("couldn't apply" in l for l in engine.RUN["log"]) == 1
+    assert any("Failed to apply image" in l for l in engine.RUN["log"])
+
+
+def test_cancel_stops_a_run(env, monkeypatch):
+    silo, _ = env
+    monkeypatch.setattr(engine, "WORKERS", 1)
+    real = silo.upload_poster
+
+    def upload(cid, data):  # cancel as the first poster goes up
+        real(cid, data)
+        assert engine.cancel()
+    silo.upload_poster = upload
+    s = run()
+    assert len(silo.uploads) == 1 and s["not tried"] >= 1 and "Cancelled" in "\n".join(engine.RUN["log"])
+    assert len(store.load_state()) == 1  # what was done is kept
+    silo.upload_poster = real
+    assert not engine.cancel()  # nothing running
+    run()
+    assert set(silo.uploads) == {"a", "b"}  # the next run carries on

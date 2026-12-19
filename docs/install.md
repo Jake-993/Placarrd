@@ -46,7 +46,7 @@ By default the web UI is open to anyone who can reach it. To require a login, se
 - Poster links from Silo are signed and expire, so a stale link is refreshed and retried automatically.
 - Every poster Placarrd uploads carries an invisible marker. If you ever lose `/data` and reinstall, Placarrd won't mistake its own overlaid posters for originals and stack overlays on overlays. It skips those titles and tells you to reset their artwork in Silo.
 - Automatic runs only begin after you've pressed **Apply to Silo** yourself once, so a fresh install never uploads anything you haven't checked.
-- Before a poster is changed for the first time, the clean version is saved to `/data/originals`. **Restore all original posters** in Activity puts every one back.
+- Before a poster is changed for the first time, the clean version is saved to `/data/originals`. **Restore all original posters** in Activity puts every one back, and **Cancel** there stops a run or restore part-way. If a backup turns out to be a thumbnail, or Silo's poster still carries an overlay with no clean copy, Placarrd puts Silo's best full-size provider poster back by itself.
 - **Library → Dry run** renders everything without uploading anything.
 
 ## Things to know
