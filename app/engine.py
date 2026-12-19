@@ -284,6 +284,39 @@ def _full_poster(silo, cid: str, row: dict) -> bytes:
     return silo.download_poster(cid, row["poster_url"]) if hasattr(silo, "download_poster") else silo.download(row["poster_url"])
 
 
+def _clean(data: bytes | None) -> bool:
+    return bool(data) and not has_marker(data) and not _too_small(data)
+
+
+def _recover(silo, cid: str, title: str, dry: bool) -> bytes | None:
+    """Silo has no clean full-size poster for this title (it shows our overlay, or a thumbnail):
+    put a poster from Silo's own metadata providers back, as picking one in Silo would, and return
+    it at full size. None when there's no such poster (or in a dry run, which changes nothing)."""
+    if not hasattr(silo, "provider_posters"):
+        return None
+    try:
+        choices = silo.provider_posters(cid)
+    except Exception as e:
+        _say(f"couldn't list posters for {title}: {short_error(e)}")
+        return None
+    if not choices:
+        return None
+    if dry:
+        _say(f"would put a full-size poster from Silo's providers back on {title}")
+        return None
+    for image in choices[:3]:  # best first; a dead link or tiny image moves on to the next
+        try:
+            silo.apply_image(cid, image)
+            data = silo.original_poster(cid)
+        except Exception as e:
+            _say(f"couldn't put a provider poster on {title}: {short_error(e)}")
+            continue
+        if _clean(data):
+            _say(f"put a full-size poster from Silo's providers back on {title}")
+            return data
+    return None
+
+
 def _save_backup(orig, data: bytes) -> None:
     tmp = orig.with_suffix(".part")
     tmp.write_bytes(data)
@@ -301,6 +334,10 @@ def _restore(silo, cid: str, title: str, backup: bytes) -> bool:
         if current and not has_marker(current):
             _say(f"left {title} as it is on Silo: its poster was changed there, and the backup is only a thumbnail")
             return False
+        data = _recover(silo, cid, title, False)  # a full-size provider poster beats the thumbnail
+        if data:
+            _save_backup(store.original_path(cid), data)
+            return True
     silo.upload_poster(cid, backup)
     return True
 
@@ -320,23 +357,29 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
         return "restored", None
     layers = layers_for(chosen)
     fp = _fingerprint(layers, row["fields"])
-    if prev and prev.get("fingerprint") == fp and not force:
-        return "unchanged", prev
     orig = store.original_path(cid)
+    if prev and prev.get("fingerprint") == fp and not force:
+        if prev.get("full"):
+            return "unchanged", prev
+        # recorded before backups were checked for size: a thumbnail backup gets redone below
+        if not (orig.exists() and _too_small(orig.read_bytes())):
+            return "unchanged", {**prev, "full": True}
     if orig.exists() and _too_small(orig.read_bytes()):
-        # saved from Silo's card-size copy by an older version: swap in the full-size poster when
-        # Silo has a clean one (it does once the poster is picked again in Silo)
+        # saved from Silo's card-size copy by an older version: back up the full-size poster instead,
+        # from Silo when it shows a clean one, else from Silo's metadata providers
         try:
             data = _full_poster(silo, cid, row)
         except Exception as e:
             data = None
             _say(f"couldn't read the full-size poster of {row['title']}: {short_error(e)}")
-        if data and not has_marker(data) and not _too_small(data):
+        if not _clean(data):
+            data = _recover(silo, cid, row["title"], dry)
+        if data:
             _save_backup(orig, data)
-            _say(f"replaced the small backup of {row['title']} with Silo's full-size poster")
+            _say(f"replaced the thumbnail backup of {row['title']} with a full-size poster")
         else:
-            _say(f"skip {row['title']}: its backup is only a {_width(orig.read_bytes())} px thumbnail. Pick a poster for it "
-                 "in Silo (Edit Metadata → Artwork) and the next run backs that up at full size")
+            _say(f"skip {row['title']}: its backup is only a {_width(orig.read_bytes())} px thumbnail and Silo has no "
+                 "full-size poster to replace it" + (" (a real run tries Silo's providers)" if dry else ""))
             return "skipped", prev
     if not orig.exists():
         if prev:
@@ -346,20 +389,19 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
             _say(f"skip {row['title']}: no poster in Silo")
             return "skipped", None
         data = _full_poster(silo, cid, row)
-        if has_marker(data):
-            _say(f"skip {row['title']}: its poster in Silo already has a Placarrd overlay but there's no clean backup — "
-                 "reset the poster in Silo (Edit Metadata → Artwork) and it'll be picked up next run")
-            return "skipped", None
-        if _too_small(data):
-            _say(f"skip {row['title']}: Silo's poster is only {_width(data)} px wide, too small to overlay")
-            return "skipped", None
+        if not _clean(data):
+            why = "already has a Placarrd overlay" if has_marker(data) else f"is only {_width(data)} px wide"
+            data = _recover(silo, cid, row["title"], dry)
+            if not data:
+                _say(f"skip {row['title']}: its poster in Silo {why} and there's no clean full-size one to use instead")
+                return "skipped", None
         _save_backup(orig, data)
     jpeg = render_to_jpeg(orig.read_bytes(), layers, row["fields"])
     if dry:
         store.preview_path(cid).write_bytes(jpeg)
         return "applied", prev
     silo.upload_poster(cid, jpeg)
-    return "applied", {"overlays": [o["name"] for o in chosen], "fingerprint": fp, "title": row["title"],
+    return "applied", {"overlays": [o["name"] for o in chosen], "fingerprint": fp, "title": row["title"], "full": True,
                        "applied": datetime.now(timezone.utc).isoformat()}
 
 

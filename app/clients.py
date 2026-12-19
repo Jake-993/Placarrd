@@ -90,6 +90,33 @@ class Silo:
             raise ApiError(f"Silo has no full-size poster for {content_id}")
         return self.download(url)
 
+    def provider_posters(self, content_id: str, max_pages: int = 3) -> list[dict]:
+        """Posters Silo's metadata providers (and a local poster file) offer for an item, best first,
+        leaving out uploaded images: those may be our own overlaid ones."""
+        out, cursor = [], None
+        for _ in range(max_pages):
+            params = {"limit": 200, **({"cursor": cursor} if cursor else {})}
+            r = self.s.get(self._abs(f"/api/v2/admin/items/{quote(str(content_id), safe='')}/images"), params=params, timeout=60)
+            if not r.ok:
+                raise ApiError(f"Silo images {content_id}: HTTP {r.status_code} {r.text[:200]}")
+            data = r.json() or {}
+            out += [i for i in data.get("items") or [] if isinstance(i, dict) and i.get("type") == "poster"
+                    and i.get("original_url") and not str(i["original_url"]).startswith("upload://")]
+            page = data.get("page") or {}
+            cursor = page.get("next_cursor")
+            if not page.get("has_more") or not cursor:
+                break
+        return out
+
+    def apply_image(self, content_id: str, image: dict) -> None:
+        """Make one of provider_posters() the item's poster, as picking it in Silo does."""
+        body = {"original_url": image["original_url"], "type": image.get("type") or "poster"}
+        if image.get("provider_id"):
+            body["provider_id"] = image["provider_id"]
+        r = self.s.post(self._abs(f"/api/v2/admin/items/{quote(str(content_id), safe='')}/images/apply"), json=body, timeout=60)
+        if not r.ok:
+            raise ApiError(f"Silo apply image {content_id}: HTTP {r.status_code} {r.text[:200]}")
+
     def download_poster(self, content_id: str, path: str) -> bytes:
         try:
             return self.download(path)
