@@ -105,7 +105,7 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
         return {"items": [i for i in both if i["content_id"] == content_ids], "page": {"has_more": False}}
     if type == "movie":
         rows = [{"content_id": f"c{len(SHOWS)+i:05d}", "type": "movie", "title": m[0], "year": MOVIE_INFO.get(m[0], (2021 + i % 5,))[0],
-                 "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?sig=x",
+                 "tmdb_id": 5000 + i, "poster_url": f"/art/c{len(SHOWS)+i:05d}.jpg?w=300&sig=x",
                  "added_at": D(-[2, 40, 3, 90, 60, 15][i % 6]), "library_ids": ["films"],
                  "genres": ["Drama", "Thriller"][i % 2:], "rating_imdb": [7.1, 8.3, 6.4, 8.0, 7.7, 5.9][i % 6],
                  "rating_rt_critic": [62, 94, 48, 88, 79, 31][i % 6], "versions": [VERSIONS[i % len(VERSIONS)]],
@@ -115,7 +115,7 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
                  "episode_number": e, "versions": [VERSIONS[(i + 1) % len(VERSIONS)]]} for i, _ in enumerate(SHOWS) for e in (1, 2)]
     else:
         rows = [{"content_id": f"c{i:05d}", "type": "series", "title": s[0], "year": 2019 + i % 6,
-                 "tvdb_id": 1000 + i, "tmdb_id": 3000 + i, "poster_url": f"/art/c{i:05d}.jpg?sig=x", "library_ids": ["tv"],
+                 "tvdb_id": 1000 + i, "tmdb_id": 3000 + i, "poster_url": f"/art/c{i:05d}.jpg?w=300&sig=x", "library_ids": ["tv"],
                  "original_language": ["en", "en", "da", "en", "en", "ja", "en", "sv", "en", "en"][i % 10],
                  "show_status": "ended" if s[3] == "ended" else "continuing",
                  "added_at": D(-[400, 300, 3, 200, 500, 100, 250, 700, 5, 365][i % 10])} for i, s in enumerate(SHOWS)]
@@ -124,10 +124,19 @@ def items(request: Request, type: str | None = None, limit: int = 50, cursor: st
     return {"items": page, "page": {"has_more": more, "next_cursor": str(start + limit) if more else None}}
 
 @app.get("/art/{cid}.jpg")
-def art(cid: str):
+def art(cid: str, w: int = 0):
+    """Silo's admin catalog links the 300 px card copy (?w=300); the viewer catalog can ask for the original."""
     i = int(cid[1:]) % 16 if SCALE else int(cid[1:])
-    if cid in CACHE: return Response(CACHE[cid], media_type="image/jpeg")
-    return Response(poster(i), media_type="image/jpeg")
+    data = CACHE[cid] if cid in CACHE else poster(i)
+    if w:
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        b = io.BytesIO(); im.resize((w, round(im.height * w / im.width)), Image.LANCZOS).save(b, "JPEG", quality=85); data = b.getvalue()
+    return Response(data, media_type="image/jpeg")
+
+@app.get("/api/v2/catalog/items/{cid}")
+def viewer_item(cid: str, request: Request, image_size: str = ""):
+    if not request.headers.get("x-profile-id"): return JSONResponse({"detail": "X-Profile-Id is required"}, status_code=422)
+    return {"content_id": cid, "poster_url": f"/art/{cid}.jpg?sig=x" + ("" if image_size == "original" else "&w=300")}
 
 @app.post("/api/v2/admin/items/{cid}/images/upload")
 async def upload(cid: str, type: str = Form(...), image: UploadFile = File(...)):
@@ -283,7 +292,7 @@ def delete_section(sid: str):
     return Response(status_code=204)
 
 @app.get("/api/v2/profiles")
-def profiles(): return {"items": [{"id": "p1", "name": "Main"}]}
+def profiles(): return {"items": [{"id": "p2", "name": "Kids", "is_child": True}, {"id": "p1", "name": "Main", "is_primary": True}]}
 
 @app.get("/api/v2/admin/playback-history")
 def playback_history(media_item_id: str = "", series_id: str = "", completed: str = "all", limit: int = 50, ended_after: str = ""):

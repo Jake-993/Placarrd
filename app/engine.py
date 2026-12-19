@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import threading
 import time
 from datetime import datetime, timezone
+
+from PIL import Image
 
 from . import collections, labels, languages, placeholders, quality, store
 from .clients import Silo
@@ -260,6 +263,48 @@ def short_error(e: Exception) -> str:
     return msg if len(msg) < 160 else msg[:157] + "…"
 
 
+MIN_POSTER_WIDTH = 500  # Silo's card-size copy is 300 px; real posters are 1000 px or more
+
+
+def _width(data: bytes) -> int:
+    try:
+        return Image.open(io.BytesIO(data)).size[0]
+    except Exception:
+        return 0
+
+
+def _too_small(data: bytes) -> bool:
+    return _width(data) < MIN_POSTER_WIDTH
+
+
+def _full_poster(silo, cid: str, row: dict) -> bytes:
+    """The clean poster at full size. Silo's catalog list only links the 300 px card copy."""
+    if hasattr(silo, "original_poster"):
+        return silo.original_poster(cid)
+    return silo.download_poster(cid, row["poster_url"]) if hasattr(silo, "download_poster") else silo.download(row["poster_url"])
+
+
+def _save_backup(orig, data: bytes) -> None:
+    tmp = orig.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(orig)  # never leave a half-written backup behind
+
+
+def _restore(silo, cid: str, title: str, backup: bytes) -> bool:
+    """Put the backup back. A thumbnail-sized backup (from an older version) only goes back while
+    Silo still shows our overlay: a poster picked since in Silo is better than it."""
+    if _too_small(backup) and hasattr(silo, "original_poster"):
+        try:
+            current = silo.original_poster(cid)
+        except Exception:
+            current = None
+        if current and not has_marker(current):
+            _say(f"left {title} as it is on Silo: its poster was changed there, and the backup is only a thumbnail")
+            return False
+    silo.upload_poster(cid, backup)
+    return True
+
+
 def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: bool) -> tuple[str | None, dict | None]:
     """Work out and carry out one title. Returns (action, new state entry or None to drop it)."""
     cid = row["content_id"]
@@ -271,13 +316,28 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
         if not orig.exists():
             _say(f"can't restore {row['title']}: no clean backup — reset its poster in Silo")
         elif not dry:
-            silo.upload_poster(cid, orig.read_bytes())
+            _restore(silo, cid, row["title"], orig.read_bytes())
         return "restored", None
     layers = layers_for(chosen)
     fp = _fingerprint(layers, row["fields"])
     if prev and prev.get("fingerprint") == fp and not force:
         return "unchanged", prev
     orig = store.original_path(cid)
+    if orig.exists() and _too_small(orig.read_bytes()):
+        # saved from Silo's card-size copy by an older version: swap in the full-size poster when
+        # Silo has a clean one (it does once the poster is picked again in Silo)
+        try:
+            data = _full_poster(silo, cid, row)
+        except Exception as e:
+            data = None
+            _say(f"couldn't read the full-size poster of {row['title']}: {short_error(e)}")
+        if data and not has_marker(data) and not _too_small(data):
+            _save_backup(orig, data)
+            _say(f"replaced the small backup of {row['title']} with Silo's full-size poster")
+        else:
+            _say(f"skip {row['title']}: its backup is only a {_width(orig.read_bytes())} px thumbnail. Pick a poster for it "
+                 "in Silo (Edit Metadata → Artwork) and the next run backs that up at full size")
+            return "skipped", prev
     if not orig.exists():
         if prev:
             _say(f"skip {row['title']}: overlay recorded but no clean backup")
@@ -285,14 +345,15 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
         if not row.get("poster_url"):
             _say(f"skip {row['title']}: no poster in Silo")
             return "skipped", None
-        data = silo.download_poster(cid, row["poster_url"]) if hasattr(silo, "download_poster") else silo.download(row["poster_url"])
+        data = _full_poster(silo, cid, row)
         if has_marker(data):
             _say(f"skip {row['title']}: its poster in Silo already has a Placarrd overlay but there's no clean backup — "
                  "reset the poster in Silo (Edit Metadata → Artwork) and it'll be picked up next run")
             return "skipped", None
-        tmp = orig.with_suffix(".part")
-        tmp.write_bytes(data)
-        tmp.replace(orig)  # never leave a half-written backup behind
+        if _too_small(data):
+            _say(f"skip {row['title']}: Silo's poster is only {_width(data)} px wide, too small to overlay")
+            return "skipped", None
+        _save_backup(orig, data)
     jpeg = render_to_jpeg(orig.read_bytes(), layers, row["fields"])
     if dry:
         store.preview_path(cid).write_bytes(jpeg)
@@ -458,8 +519,7 @@ def restore_all() -> None:
             orig = store.original_path(cid)
             title = state[cid].get("title", cid)
             try:
-                if orig.exists():
-                    silo.upload_poster(cid, orig.read_bytes())
+                if orig.exists() and _restore(silo, cid, title, orig.read_bytes()):
                     _say(f"restored {title}")
                     counts["restored"] += 1
                 else:

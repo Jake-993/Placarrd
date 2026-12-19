@@ -341,7 +341,11 @@ def _clean_poster(source: str) -> bytes:
     if not row or not row.get("poster_url"):
         raise HTTPException(404, "No poster for this title")
     try:
-        return engine.silo_client(store.load_config()).download_poster(source, row["poster_url"])
+        silo = engine.silo_client(store.load_config())
+        try:
+            return silo.original_poster(source)  # what a run would back up and overlay
+        except Exception:
+            return silo.download_poster(source, row["poster_url"])  # the card-size copy still previews
     except Exception as e:
         raise HTTPException(502, f"Couldn't fetch the poster: {e}")
 
