@@ -133,6 +133,21 @@ def art(cid: str, w: int = 0):
         b = io.BytesIO(); im.resize((w, round(im.height * w / im.width)), Image.LANCZOS).save(b, "JPEG", quality=85); data = b.getvalue()
     return Response(data, media_type="image/jpeg")
 
+@app.get("/api/v2/admin/items/{cid}/images")
+def item_images(cid: str, limit: int = 50, cursor: str = ""):
+    cur = "upload://abc" if cid in CACHE else f"tmdb://poster/{cid}.jpg"
+    return {"current": {"poster_url": cur}, "page": {"has_more": False},
+            "items": [{"type": "poster", "provider_id": "tmdb", "original_url": f"tmdb://poster/{cid}.jpg", "url": f"/art/{cid}.jpg?w=300",
+                       "width": 1000, "height": 1500, "language": "en"},
+                      {"type": "backdrop", "provider_id": "tmdb", "original_url": f"tmdb://backdrop/{cid}.jpg", "url": "", "width": 1920, "height": 1080}]}
+
+@app.post("/api/v2/admin/items/{cid}/images/apply")
+async def item_image_apply(cid: str, request: Request):
+    body = await request.json()
+    if not str(body.get("original_url", "")).startswith("tmdb://poster/"): return JSONResponse({"detail": "unknown image"}, status_code=422)
+    CACHE.pop(cid, None)  # the provider's own poster again
+    return {"content_id": cid, "stored_path": f"artwork/{cid}/poster.jpg", "thumbhash": ""}
+
 @app.get("/api/v2/catalog/items/{cid}")
 def viewer_item(cid: str, request: Request, image_size: str = ""):
     if not request.headers.get("x-profile-id"): return JSONResponse({"detail": "X-Profile-Id is required"}, status_code=422)

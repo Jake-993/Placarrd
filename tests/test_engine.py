@@ -351,3 +351,82 @@ def test_small_backup_never_replaces_a_poster_picked_in_silo(env):
     (store.DATA / "originals" / "b.jpg").write_bytes(small_jpeg())
     engine.restore_all()
     assert Image.open(io.BytesIO(silo.uploads["b"])).size == (300, 450)
+
+
+class Providers:
+    """Silo's provider poster list: applying one makes it the item's poster."""
+    def __init__(self, silo, good=True):
+        self.silo, self.applied, self.good = silo, [], good
+        silo.provider_posters = lambda cid: [{"original_url": "https://img/p1.jpg", "type": "poster", "provider_id": "tmdb"}]
+        silo.apply_image = self.apply
+        silo.original_poster = lambda cid: silo.uploads.get(cid) or jpeg()
+
+    def apply(self, cid, image):
+        self.applied.append((cid, image["original_url"]))
+        self.silo.uploads[cid] = jpeg((10, 90, 10)) if self.good else small_jpeg()
+
+
+def test_thumbnail_backup_recovers_from_providers(env):
+    silo, data = env
+    run()
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())  # left by an older version
+    p = Providers(silo)
+    data["tmdb_id"]["1"]["tracearr.rank"] = 4
+    s = run()
+    assert p.applied == [("a", "https://img/p1.jpg")] and s["applied"] == 1, engine.RUN["log"]
+    assert Image.open(store.DATA / "originals" / "a.jpg").size == (500, 750)
+    from app.render import has_marker
+    assert has_marker(silo.uploads["a"])  # the overlay went on top of the recovered poster
+
+
+def test_overlaid_poster_without_backup_recovers(env):
+    silo, _ = env
+    run()
+    (store.DATA / "originals" / "a.jpg").unlink()
+    store.save_state({k: v for k, v in store.load_state().items() if k != "a"})  # backup and record lost
+    p = Providers(silo)
+    s = run()
+    assert ("a", "https://img/p1.jpg") in p.applied and "a" in store.load_state() and s["failed"] == 0
+
+
+def test_no_provider_poster_still_skips(env):
+    silo, data = env
+    run()
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())
+    Providers(silo, good=False)
+    data["tmdb_id"]["1"]["tracearr.rank"] = 4
+    s = run()
+    assert s["skipped"] == 2 and Image.open(store.DATA / "originals" / "a.jpg").size == (300, 450)
+
+
+def test_dry_run_never_changes_silo_poster(env):
+    silo, data = env
+    run()
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())
+    p = Providers(silo)
+    data["tmdb_id"]["1"]["tracearr.rank"] = 4
+    run(dry=True)
+    assert not p.applied
+
+
+def test_restore_puts_provider_poster_back_over_thumbnail(env):
+    silo, _ = env
+    run()
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())
+    p = Providers(silo)
+    engine.restore_all()
+    assert ("a", "https://img/p1.jpg") in p.applied and Image.open(io.BytesIO(silo.uploads["a"])).size == (500, 750)
+
+
+def test_unchanged_title_with_thumbnail_backup_is_redone(env):
+    silo, _ = env
+    run()
+    st = store.load_state()
+    store.save_state({k: {kk: vv for kk, vv in v.items() if kk != "full"} for k, v in st.items()})  # from an older version
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())
+    p = Providers(silo)
+    s = run()  # nothing about the overlays changed
+    assert p.applied == [("a", "https://img/p1.jpg")] and s["applied"] == 1 and s["unchanged"] == 1
+    assert all(v.get("full") for v in store.load_state().values())
+    p.applied.clear()
+    assert run()["unchanged"] == 2 and not p.applied
