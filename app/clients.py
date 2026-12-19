@@ -9,7 +9,25 @@ TIMEOUT = 30
 
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, msg: str, status: int | None = None):
+        super().__init__(msg)
+        self.status = status
+
+
+def _why(r) -> str:
+    """A failed answer in one readable line: Silo's problem title and detail, not its raw JSON
+    (whose "type" is only a link to Silo's error docs)."""
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and (body.get("detail") or body.get("title")):
+        parts = [str(body.get("title") or "").strip(), str(body.get("detail") or "").strip()]
+        errs = body.get("errors")
+        if isinstance(errs, list):
+            parts += [str(e.get("message") or "") for e in errs if isinstance(e, dict)]
+        return f"HTTP {r.status_code}: " + " — ".join(dict.fromkeys(p for p in parts if p))
+    return f"HTTP {r.status_code} {r.text[:300]}".strip()
 
 
 class Silo:
@@ -84,7 +102,7 @@ class Silo:
         r = self.s.get(self._abs(f"/api/v2/catalog/items/{quote(str(content_id), safe='')}"),
                        params={"image_size": "original"}, headers={"X-Profile-Id": viewer}, timeout=TIMEOUT)
         if not r.ok:
-            raise ApiError(f"Silo item {content_id}: HTTP {r.status_code} {r.text[:200]}")
+            raise ApiError(f"Silo item {content_id}: {_why(r)}", r.status_code)
         url = (r.json() or {}).get("poster_url")
         if not url:
             raise ApiError(f"Silo has no full-size poster for {content_id}")
@@ -98,7 +116,7 @@ class Silo:
             params = {"limit": 200, **({"cursor": cursor} if cursor else {})}
             r = self.s.get(self._abs(f"/api/v2/admin/items/{quote(str(content_id), safe='')}/images"), params=params, timeout=60)
             if not r.ok:
-                raise ApiError(f"Silo images {content_id}: HTTP {r.status_code} {r.text[:200]}")
+                raise ApiError(f"Silo images {content_id}: {_why(r)}", r.status_code)
             data = r.json() or {}
             out += [i for i in data.get("items") or [] if isinstance(i, dict) and i.get("type") == "poster"
                     and i.get("original_url") and not str(i["original_url"]).startswith("upload://")]
@@ -115,7 +133,23 @@ class Silo:
             body["provider_id"] = image["provider_id"]
         r = self.s.post(self._abs(f"/api/v2/admin/items/{quote(str(content_id), safe='')}/images/apply"), json=body, timeout=60)
         if not r.ok:
-            raise ApiError(f"Silo apply image {content_id}: HTTP {r.status_code} {r.text[:200]}")
+            raise ApiError(_why(r), r.status_code)
+
+    def fetch_image(self, image: dict) -> bytes | None:
+        """Download one of provider_posters() ourselves: its provider link (TMDB's full-size image,
+        say), else the preview Silo links. None when neither is a fetchable address."""
+        last = None
+        for u in (image.get("original_url"), image.get("url")):
+            u = str(u or "")
+            if not (u.startswith(("http://", "https://")) or (u.startswith("/") and not u.startswith("//"))):
+                continue
+            try:
+                return self.download(u)
+            except Exception as e:  # try the next address
+                last = e
+        if last:
+            raise last
+        return None
 
     def download_poster(self, content_id: str, path: str) -> bytes:
         try:
@@ -133,7 +167,8 @@ class Silo:
         else:  # a presigned object-storage link: it carries its own signature, so no API key with it
             r = requests.get(url, timeout=TIMEOUT)
         if not r.ok:
-            raise ApiError(f"Silo image: HTTP {r.status_code}")
+            where = "Silo image" if url.startswith(self.url + "/") else f"image from {requests.utils.urlparse(url).hostname}"
+            raise ApiError(f"{where}: HTTP {r.status_code}", r.status_code)
         return r.content
 
     def upload_poster(self, content_id: str, jpeg: bytes) -> None:
@@ -141,7 +176,7 @@ class Silo:
                         data={"type": "poster"},
                         files={"image": ("poster.jpg", jpeg, "image/jpeg")}, timeout=60)
         if not r.ok:
-            raise ApiError(f"Silo upload {content_id}: HTTP {r.status_code} {r.text[:200]}")
+            raise ApiError(f"Silo upload {content_id}: {_why(r)}", r.status_code)
 
     # ---- watch state (used to keep coming-soon placeholders unwatched) ----
     def own_profiles(self) -> set[str]:

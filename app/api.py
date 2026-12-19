@@ -842,6 +842,15 @@ def start_run(body: RunReq, bg: BackgroundTasks):
     return run_info()
 
 
+@runs.post("/cancel", response_model=RunInfo, status_code=202, summary="Stop the current run or restore",
+           responses={409: {"model": Error, "description": "Nothing is running, or it's a collections sync"}})
+def cancel_run():
+    """Titles already being worked on finish (a few seconds); the rest are left for the next run.
+    Poll `/runs/current` until `running` is false."""
+    ui.cancel_run()
+    return run_info()
+
+
 @runs.post("/restore", response_model=RunInfo, status_code=202, summary="Put every original poster back",
            responses={409: {"model": Error}})
 def restore_all(bg: BackgroundTasks):

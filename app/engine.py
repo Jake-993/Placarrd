@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from PIL import Image
 
 from . import collections, labels, languages, placeholders, quality, store
-from .clients import Silo
+from .clients import ApiError, Silo  # noqa: F401 (ApiError: for callers and tests)
 from .render import fill_template, has_marker, render_to_jpeg
 from .sources import gather
 from .templating import choose
@@ -57,6 +57,17 @@ def in_scope(row: dict, prev: dict | None, kind: str | None, overlay: dict | Non
         return overlay["id"] in row["overlays"] or bool(prev and overlay.get("name") in (prev.get("overlays") or []))
     return True
 _run_lock = threading.Lock()
+CANCEL = threading.Event()  # set by the Cancel button: a run or restore stops before its next title
+
+
+def cancel() -> bool:
+    """Ask the current run or restore to stop. Titles already being worked on finish; the rest are
+    left for the next run. False when nothing can be stopped."""
+    if not RUN["running"] or RUN.get("scope") == "collections":
+        return False
+    CANCEL.set()
+    _say("Cancelling: titles already being worked on finish, the rest are left for the next run")
+    return True
 
 
 _log_lock = threading.Lock()
@@ -260,7 +271,7 @@ def short_error(e: Exception) -> str:
     if code == 404:
         return "nothing found at that address (HTTP 404). Check the address and port"
     msg = str(e)
-    return msg if len(msg) < 160 else msg[:157] + "…"
+    return msg if len(msg) < 400 else msg[:397] + "…"
 
 
 MIN_POSTER_WIDTH = 500  # Silo's card-size copy is 300 px; real posters are 1000 px or more
@@ -288,10 +299,24 @@ def _clean(data: bytes | None) -> bool:
     return bool(data) and not has_marker(data) and not _too_small(data)
 
 
+_apply_broken = threading.Event()  # Silo's own "apply image" failed this run: go straight to downloading
+
+
+def _sized_for_upload(data: bytes) -> bytes:
+    """Silo takes images up to 10 MiB: re-encode a bigger provider original as a JPEG."""
+    if len(data) <= 9_500_000:
+        return data
+    buf = io.BytesIO()
+    Image.open(io.BytesIO(data)).convert("RGB").save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
 def _recover(silo, cid: str, title: str, dry: bool) -> bytes | None:
     """Silo has no clean full-size poster for this title (it shows our overlay, or a thumbnail):
     put a poster from Silo's own metadata providers back, as picking one in Silo would, and return
-    it at full size. None when there's no such poster (or in a dry run, which changes nothing)."""
+    it at full size. When Silo can't apply it (its apply step fails for some titles), the image is
+    downloaded here and uploaded instead. None when there's no usable poster (or in a dry run,
+    which changes nothing). Logs one line per title."""
     if not hasattr(silo, "provider_posters"):
         return None
     try:
@@ -300,20 +325,43 @@ def _recover(silo, cid: str, title: str, dry: bool) -> bytes | None:
         _say(f"couldn't list posters for {title}: {short_error(e)}")
         return None
     if not choices:
+        _say(f"no full-size poster for {title}: Silo's providers offer none")
         return None
     if dry:
         _say(f"would put a full-size poster from Silo's providers back on {title}")
         return None
+    problems = []
     for image in choices[:3]:  # best first; a dead link or tiny image moves on to the next
-        try:
-            silo.apply_image(cid, image)
-            data = silo.original_poster(cid)
-        except Exception as e:
-            _say(f"couldn't put a provider poster on {title}: {short_error(e)}")
+        if not _apply_broken.is_set():
+            try:
+                silo.apply_image(cid, image)
+                data = silo.original_poster(cid)
+                if _clean(data):
+                    _say(f"put a full-size poster from Silo's providers back on {title}")
+                    return data
+            except Exception as e:
+                problems.append(short_error(e))
+                if getattr(e, "status", None) and e.status >= 500:
+                    _apply_broken.set()  # the same failure would repeat for every title
+                    _say(f"Silo couldn't apply a provider poster ({short_error(e)}), so for the rest of this run "
+                         "Placarrd downloads them and uploads them itself")
+        if not hasattr(silo, "fetch_image"):
             continue
-        if _clean(data):
-            _say(f"put a full-size poster from Silo's providers back on {title}")
-            return data
+        try:
+            data = silo.fetch_image(image)
+        except Exception as e:
+            problems.append(short_error(e))
+            continue
+        if not _clean(data):
+            continue
+        try:
+            silo.upload_poster(cid, _sized_for_upload(data))
+        except Exception as e:
+            problems.append(short_error(e))
+            continue
+        _say(f"put a full-size poster from {image.get('provider_id') or 'a provider'} back on {title}")
+        return data
+    _say(f"no full-size poster for {title}: " + ("; ".join(dict.fromkeys(problems)) or "none of Silo's provider posters is big enough"))
     return None
 
 
@@ -378,8 +426,8 @@ def _process(row: dict, prev: dict | None, by_id: dict, silo, dry: bool, force: 
             _save_backup(orig, data)
             _say(f"replaced the thumbnail backup of {row['title']} with a full-size poster")
         else:
-            _say(f"skip {row['title']}: its backup is only a {_width(orig.read_bytes())} px thumbnail and Silo has no "
-                 "full-size poster to replace it" + (" (a real run tries Silo's providers)" if dry else ""))
+            _say(f"skip {row['title']}: its backup is only a {_width(orig.read_bytes())} px thumbnail"
+                 + (" (a real run puts a provider poster back)" if dry else ""))
             return "skipped", prev
     if not orig.exists():
         if prev:
@@ -419,6 +467,8 @@ def run(dry: bool = False, force: bool = False, wait: float = 0, kind: str | Non
         overlay = by_id.get(overlay_id) if overlay_id else None
         scope = scope_name(kind, overlay)
         partial = bool(kind or overlay_id)
+        _apply_broken.clear()
+        CANCEL.clear()
         RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={},
                    progress=[0, 0], progress_since=None, scope=scope)
         if overlay_id and not overlay:
@@ -483,7 +533,7 @@ def run(dry: bool = False, force: bool = False, wait: float = 0, kind: str | Non
                     done_since_save = 0
 
         def job(row):
-            if stop.is_set():
+            if stop.is_set() or CANCEL.is_set():
                 return None, None
             try:
                 return _process(row, state.get(row["content_id"]), by_id, silo, dry, force)
@@ -498,11 +548,13 @@ def run(dry: bool = False, force: bool = False, wait: float = 0, kind: str | Non
                 finish(futures[fut], action, entry)
         if not dry:
             store.save_state(state)
-        if not partial:
+        if not partial and not CANCEL.is_set():
             _collections(cfg, silo, rows, dry)
         RUN["summary"] = counts
-        if stop.is_set():
+        if stop.is_set() or CANCEL.is_set():
             counts["not tried"] = len(work) - sum(counts.values())
+        if CANCEL.is_set():
+            _say("Cancelled" + ("" if partial else ": collections are left for the next run"))
         _say("Finished: " + (", ".join(f"{v} {k}" for k, v in counts.items() if v) or "nothing to do"))
     except Exception as e:
         _say(f"Run stopped: {short_error(e)}")
@@ -554,10 +606,15 @@ def restore_all() -> None:
         RUN.update(running=True, dry=False, started=time.time(), finished=None, log=[], results=[],
                    summary=counts, scope="restore", progress=[0, 0], progress_since=None)  # live counts
         silo = silo_client(store.load_config())
+        _apply_broken.clear()
+        CANCEL.clear()
         state = store.load_state()
         RUN.update(progress=[0, len(state)], progress_since=time.time())
         _say(f"Restoring {len(state)} posters")
         for n, cid in enumerate(list(state), 1):
+            if CANCEL.is_set():
+                _say(f"Cancelled: {len(state)} posters still have their overlay")
+                break
             orig = store.original_path(cid)
             title = state[cid].get("title", cid)
             try:

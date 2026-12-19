@@ -533,6 +533,14 @@ def start_run(req: RunReq, bg: BackgroundTasks):
     return {"ok": True}
 
 
+@app.post("/api/run/cancel")
+def cancel_run():
+    if not engine.cancel():
+        raise HTTPException(409, "Nothing to cancel" if not engine.RUN["running"] else "A collections sync can't be stopped part-way")
+    _mark_stale()
+    return {"ok": True}
+
+
 @app.post("/api/restore")
 def restore(bg: BackgroundTasks):
     if engine.RUN["running"]:

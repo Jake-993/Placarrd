@@ -1461,6 +1461,10 @@ async function poll() {
   const what = runLabel(r) + (r.dry ? " — nothing is uploaded" : "");
   $("#actSub").textContent = r.running ? `${what} · ${done} of ${total} ${r.scope === "restore" ? "posters" : "titles"}${pace ? ` · ${pace}` : ""}`
     : r.finished ? `Last ${r.scope === "restore" ? "restore" : r.scope === "collections" ? "collections sync" : `${r.dry ? "dry run" : "run"}${r.scope ? ` of ${r.scope}` : ""}`} finished ${new Date(r.finished * 1000).toLocaleTimeString()}.` : "No runs yet since the container started.";
+  const cancel = $("#cancelRunBtn");
+  cancel.style.display = r.running && r.scope !== "collections" ? "" : "none";
+  if (!r.running) { cancel.disabled = false; cancel.textContent = "Cancel"; }
+  $("#restoreBtn").disabled = !!r.running;
   if (r.running) pollT = setTimeout(poll, 1200);
 }
 
@@ -2443,6 +2447,12 @@ async function init() {
   $("#runBtn").onclick = () => startRun(false);
   $("#runMoviesBtn").onclick = () => startRun(false, { kind: "movie" });
   $("#runShowsBtn").onclick = () => startRun(false, { kind: "series" });
+  $("#cancelRunBtn").onclick = async () => {
+    const b = $("#cancelRunBtn");
+    b.disabled = true; b.textContent = "Cancelling…";
+    try { await api("/api/run/cancel", { method: "POST" }); poll(); }
+    catch (e) { b.disabled = false; b.textContent = "Cancel"; toast(e.message, true); }
+  };
   $("#restoreBtn").onclick = async () => {
     if (!confirm("Upload the saved original poster back to Silo for every overlaid title?")) return;
     await api("/api/restore", { method: "POST" }).catch((e) => toast(e.message, true));
