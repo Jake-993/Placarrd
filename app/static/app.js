@@ -1512,6 +1512,7 @@ function sourceSections(s) {
   const conf = S.cfg.sources[s.key] ||= { enabled: false };
   return [card(s.name, { toggle: [conf, "enabled"] },
     s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
+    s.key === "placeholders" ? liveHint() : null,
     s.help ? note(s.help) : null,
     testBtn(s.key)),
     s.key === "placeholders" ? card("On Silo now", {}, placeholderList()) : null];
@@ -1737,6 +1738,18 @@ function webhookSettings() {
     h("div", { class: "frow wh-top" }, h("span", {}, "Recent"), h("div", {}, log,
       h("div", { style: "display:flex;gap:10px;margin-top:8px" }, h("button", { class: "btn ghost", onclick: loadLog }, "Refresh"), fresh))));
   return secEl;
+}
+function liveHint() {
+  // how plays of placeholders are being noticed: straight away, or every 15 seconds
+  const el = h("div", { class: "hint ph-live" });
+  api("/api/placeholders/live").then((s) => {
+    const last = s.last ? ` Last cleared: ${s.last.title || s.last.content_id}.` : "";
+    el.textContent = s.mode === "live" ? "Plays are cleared the moment they end (Silo tells Placarrd)." + last
+      : s.mode === "polling" ? "Plays are cleared within 15 seconds of ending (checking Silo's playback history)." + last
+      : s.mode === "retrying" ? `Can't reach Silo's events right now (${s.detail || "retrying"}); the next run clears any plays.`
+      : "";
+  }).catch(() => {});
+  return el;
 }
 function placeholderList() {
   // what's on Silo as a placeholder right now: a dense table, the first 10 rows until "Show all"

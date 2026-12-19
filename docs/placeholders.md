@@ -19,6 +19,11 @@ To set it up:
 
 Optional: **Use the real trailer** swaps the stock clip for the title's trailer from YouTube (Radarr's trailer for movies, falling back to TMDB's; TMDB's for shows, so shows need TMDB set up). It tries three a run and keeps the stock clip if YouTube refuses; the run log in Activity says why, and a failed title is tried again the next day or after an update. The image ships yt-dlp with the JavaScript runtime (Deno) YouTube now needs.
 
-If someone plays a placeholder, the next run clears its watched mark and resume point for that profile (on any account, using Silo's admin impersonation for other accounts), so it never shows as watched or sits in Continue Watching. Lower **Also check every** in Settings if you want that to happen sooner.
+If someone plays a placeholder, its watched mark and resume point are cleared for that profile as soon as the play ends (on any account, using Silo's admin impersonation for other accounts), so it never shows as watched or sits in Continue Watching.
+
+- Placarrd listens to Silo's realtime events, which announce every playback stop. Silo only opens that stream to a key with the `admin:monitor:read` scope, so Placarrd makes one read-only key for itself on the same account, labelled *Placarrd (placeholder plays)*. You can see it in Silo under API keys; if you delete it, Placarrd makes a new one.
+- If Silo won't make that key (an older Silo, or a main key that isn't an admin's), Placarrd reads Silo's playback history every 15 seconds instead.
+- The placeholder settings page says which of the two is in use. Each run also still clears any play these missed.
+- To leave it to the runs, untick **Clear a placeholder's watched mark and resume point as soon as a play ends**.
 
 Placeholders don't count as *New on Silo*. Turning the feature off removes them all on the next run, and **Remove all placeholders** in Settings removes them straight away.

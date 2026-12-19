@@ -2,6 +2,7 @@ fastapi==0.115.*
 uvicorn==0.34.*
 python-multipart==0.0.*
 requests==2.32.*
+websocket-client==1.8.*  # Silo's realtime events (placeholder plays)
 pillow==11.*
 numpy==2.*
 cairocffi==1.7.*

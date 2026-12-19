@@ -19,7 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 from typing import Literal, Optional
 
-from . import collections, collections_api, engine, languages, lists, placeholders, store, updates, version, webhooks
+from . import collections, collections_api, engine, languages, lists, live, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -37,6 +37,7 @@ async def lifespan(app):
     from .api import ensure_key
     ensure_key()
     threading.Thread(target=webhooks.worker, daemon=True).start()
+    threading.Thread(target=live.worker, daemon=True).start()
     threading.Thread(target=warm_library, daemon=True).start()
     yield
 
@@ -222,6 +223,7 @@ def _inputs_key(cfg: dict) -> str:
 
 
 def _config_saved(before: dict, after: dict) -> None:
+    live.poke()
     if _inputs_key(before) != _inputs_key(after):
         _cache.clear()  # a different Silo or source: what we have is for the old one
     else:
@@ -554,6 +556,11 @@ def list_placeholders():
     return sorted(({"key": k, "title": v.get("title"), "year": v.get("year"), "kind": v.get("kind"),
                     "release": v.get("release"), "release_type": v.get("release_type"), "reason": v.get("reason")}
                    for k, v in placeholders.load_state().items()), key=lambda r: r.get("release") or "9999")
+
+
+@app.get("/api/placeholders/live")
+def placeholders_live():
+    return live.status()
 
 
 @app.post("/api/placeholders/remove")

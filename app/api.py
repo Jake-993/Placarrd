@@ -30,7 +30,7 @@ from fastapi.responses import Response
 from fastapi.security import APIKeyHeader, APIKeyQuery, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, engine, labels, placeholders, store, updates, version, webhooks
+from . import __version__, engine, labels, live, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import SAMPLES, SOURCES
@@ -947,6 +947,29 @@ ph = router("Placeholders", "/placeholders")
 @ph.get("", response_model=list[PlaceholderRow], summary="Placeholders on Silo now, soonest first")
 def list_placeholders():
     return ui.list_placeholders()
+
+
+class LivePlay(BaseModel):
+    content_id: str
+    title: Optional[str] = None
+    at: str
+
+
+class PlaceholderLive(BaseModel):
+    mode: str = Field(description="live: Silo's events socket tells Placarrd the moment a play ends. "
+                      "polling: Silo's playback history is read every 15 seconds instead. "
+                      "retrying: the connection to Silo failed and is being tried again. off: switched off.")
+    detail: str = Field("", description="Why it's polling or retrying, when there's a reason")
+    since: Optional[str] = None
+    cleared: int = Field(0, description="Plays cleared this way since Placarrd started")
+    last: Optional[LivePlay] = None
+
+
+@ph.get("/live", response_model=PlaceholderLive, summary="How placeholder plays are being cleared")
+def placeholders_live():
+    """When someone plays a placeholder, its watched mark and resume point are cleared as soon as
+    the play ends (setting `sources.placeholders.instant_unwatch`, on by default)."""
+    return live.status()
 
 
 @ph.delete("", summary="Delete every placeholder", responses={409: {"model": Error}})
