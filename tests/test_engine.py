@@ -470,3 +470,29 @@ def test_cancel_stops_a_run(env, monkeypatch):
     assert not engine.cancel()  # nothing running
     run()
     assert set(silo.uploads) == {"a", "b"}  # the next run carries on
+
+
+def test_provider_image_urls():
+    from app.clients import provider_image_url as f
+    assert f("tmdb://poster/abc.jpg") == "https://image.tmdb.org/t/p/original/abc.jpg"
+    assert f("/abc.jpg") == "https://image.tmdb.org/t/p/original/abc.jpg"
+    assert f("https://image.tmdb.org/t/p/w500/abc.jpg") == "https://image.tmdb.org/t/p/original/abc.jpg"
+    assert f("tvdb://banners/posters/1.jpg") == "https://artworks.thetvdb.com/banners/posters/1.jpg"
+    assert f("upload://abc") == "" and f("file:///m/poster.jpg") == "" and f(None) == ""
+
+
+def test_fetch_image_prefers_provider_original(monkeypatch):
+    from app.clients import Silo
+    s = Silo("http://silo", "k")
+    got = []
+
+    def download(u):
+        got.append(u)
+        return small_jpeg() if "w342" in u else jpeg()
+    monkeypatch.setattr(s, "download", download)
+    data = s.fetch_image({"original_url": "tmdb://poster/abc.jpg", "url": "/art/x.jpg?w342"})
+    assert got == ["https://image.tmdb.org/t/p/original/abc.jpg"] and Image.open(io.BytesIO(data)).size[0] == 500
+    got.clear()
+    monkeypatch.setattr(s, "download", lambda u: (got.append(u), (_ for _ in ()).throw(RuntimeError("404")) if "original" in u else small_jpeg())[1])
+    data = s.fetch_image({"original_url": "tmdb://poster/abc.jpg", "url": "/art/x.jpg?w342"})
+    assert len(got) == 2 and Image.open(io.BytesIO(data)).size[0] == 300  # the widest it could get
