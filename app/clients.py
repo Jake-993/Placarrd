@@ -250,6 +250,30 @@ class Silo:
                 break
         return out
 
+    def plays_since(self, ended_after: str | None, limit: int = 200) -> list[dict]:
+        """Playback attempts of anything that ended after a time, oldest first (one page)."""
+        params = {"completed": "all", "limit": limit}
+        if ended_after:
+            params["ended_after"] = ended_after
+        r = self.s.get(self._abs("/api/v2/admin/playback-history"), params=params, timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo playback history: HTTP {r.status_code} {r.text[:200]}")
+        return r.json().get("items") or []
+
+    def create_api_key(self, label: str, scopes: list[str]) -> dict:
+        """A new key on the same account, limited to `scopes`. Its secret is only in this answer."""
+        r = self.s.post(self._abs("/api/v2/admin/api-keys"), json={"label": label, "scopes": scopes}, timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo create API key: HTTP {r.status_code} {r.text[:200]}", status=r.status_code)
+        return r.json()
+
+    def events_ticket(self, key: str) -> str:
+        """A single-use ticket for Silo's realtime events socket, minted with a monitoring key."""
+        r = requests.post(self._abs("/api/v2/events/ws-ticket"), headers={"Authorization": f"Bearer {key}"}, timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo events ticket: HTTP {r.status_code} {r.text[:200]}", status=r.status_code)
+        return r.json()["ticket"]
+
     def unwatch(self, content_id: str, profile_id: str, token: str | None = None) -> None:
         """Clear watched state and resume position for one profile (a series clears every episode)."""
         headers = {"X-Profile-Id": str(profile_id)}

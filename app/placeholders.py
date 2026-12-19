@@ -406,8 +406,10 @@ PLAYS = "placeholder_plays.json"
 
 def clear_plays(silo, rows: list[dict], say=log.info) -> int:
     """Anyone who played a placeholder gets its watched mark and resume point cleared,
-    so it never sits in Continue Watching or shows as watched. Returns profiles cleared."""
+    so it never sits in Continue Watching or shows as watched. Returns profiles cleared.
+    Plays are normally cleared the moment they end (see live.py); this catches any it missed."""
     rows = [r for r in rows if (r.get("fields") or {}).get("placeholder.active")]
+    remember_items(rows)
     seen = store._read(PLAYS, {})
     seen = {k: v for k, v in (seen if isinstance(seen, dict) else {}).items() if k in {r["content_id"] for r in rows}}
     if not rows:
@@ -422,12 +424,7 @@ def clear_plays(silo, rows: list[dict], say=log.info) -> int:
             who = {(str(p.get("user_id")), str(p.get("profile_id"))) for p in plays if p.get("profile_id")}
             for user, profile in sorted(who):
                 try:
-                    if profile in own:
-                        silo.unwatch(cid, profile)
-                    else:
-                        if user not in tokens:
-                            tokens[user] = silo.impersonate(user)
-                        silo.unwatch(cid, profile, tokens[user])
+                    unwatch_for(silo, cid, user, profile, own, tokens)
                     cleared += 1
                 except Exception as e:
                     from .engine import short_error
@@ -444,6 +441,39 @@ def clear_plays(silo, rows: list[dict], say=log.info) -> int:
     if cleared:
         say(f"Placeholders: cleared {cleared} watched mark{'s' if cleared != 1 else ''} / resume point{'s' if cleared != 1 else ''}")
     return cleared
+
+
+def unwatch_for(silo, cid: str, user: str, profile: str, own: set, tokens: dict) -> None:
+    """Clear one profile's watched mark and resume point. Profiles on another account are
+    reached through an impersonation token, kept in `tokens` for the caller to end."""
+    if profile in own:
+        silo.unwatch(cid, profile)
+        return
+    if user not in tokens:
+        tokens[user] = silo.impersonate(user)
+    silo.unwatch(cid, profile, tokens[user])
+
+
+ITEMS = "placeholder_items.json"
+
+
+def remember_items(rows: list[dict]) -> None:
+    """The Silo items that are placeholders, as of the last run, for the live listener."""
+    store._write(ITEMS, {r["content_id"]: r.get("kind") or "movie" for r in rows if r.get("content_id")})
+
+
+def silo_items() -> dict[str, str]:
+    """content_id -> kind for every placeholder Silo may list: those the last run matched, plus the
+    ids Silo derives from the provider tags in the folder names, so a placeholder Silo scanned
+    after the last run is known too."""
+    known = store._read(ITEMS, {})
+    out = dict(known) if isinstance(known, dict) else {}
+    for ent in load_state().values():
+        kind = "series" if ent.get("kind") == "series" else "movie"
+        for k, v in (ent.get("ids") or {}).items():
+            if v:
+                out.setdefault(f"{kind}-{k.replace('_id', '')}-{str(v).lower()}", kind)
+    return out
 
 
 # ------------------------------------------------------------------ as a data source

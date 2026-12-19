@@ -169,7 +169,8 @@ SOURCES = [
                   ("days_ahead", "Days ahead", "number", 90),
                   ("include_cinema", "Movies: also count cinema release dates (normally digital only)", "bool", False),
                   ("include_released", "Also titles already out but not downloaded yet", "bool", False),
-                  ("trailers", "Use the real trailer when it can be downloaded (YouTube)", "bool", False)]},
+                  ("trailers", "Use the real trailer when it can be downloaded (YouTube)", "bool", False),
+                  ("instant_unwatch", "Clear a placeholder's watched mark and resume point as soon as a play ends", "bool", True)]},
 ]
 KEEP_DEFAULT = {"window", "base_url", "movies_dir", "tv_dir"}  # text settings that start filled in
 
