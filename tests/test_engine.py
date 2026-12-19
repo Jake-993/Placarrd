@@ -299,3 +299,55 @@ def test_restore_all_counts_as_it_goes(env, monkeypatch):
     engine.restore_all()
     assert engine.RUN["summary"]["restored"] == 2 and engine.RUN["progress"] == [2, 2]
     assert seen[1][0]["restored"] == 1 and seen[1][1] == [1, 2]  # live, not only at the end
+
+
+def small_jpeg():
+    b = io.BytesIO()
+    Image.new("RGB", (300, 450), (30, 40, 50)).save(b, "JPEG")
+    return b.getvalue()
+
+
+def test_backups_are_full_size(env, monkeypatch):
+    silo, _ = env
+    monkeypatch.setattr(silo, "download", lambda url: small_jpeg(), raising=False)  # the card-size copy
+    silo.original_poster = lambda cid: jpeg()
+    run()
+    assert Image.open(store.DATA / "originals" / "a.jpg").size == (500, 750)
+
+
+def test_small_backup_is_replaced_from_silo(env):
+    silo, data = env
+    run()
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())  # left by an older version
+    silo.original_poster = lambda cid: silo.uploads.get(cid) or jpeg()
+    data["tmdb_id"]["1"]["tracearr.rank"] = 4
+    s = run()  # Silo still shows our overlay: nothing clean to back up, so the title waits
+    assert s["skipped"] == 2  # a, and c that has no poster
+    assert Image.open(store.DATA / "originals" / "a.jpg").size == (300, 450)
+    assert any("thumbnail" in l for l in engine.RUN["log"])
+    silo.uploads["a"] = jpeg((90, 10, 10))  # the poster is picked again in Silo
+    s = run()
+    assert s["applied"] == 1 and Image.open(store.DATA / "originals" / "a.jpg").size == (500, 750)
+
+
+def test_tiny_poster_on_silo_is_not_overlaid(env):
+    silo, _ = env
+    silo.original_poster = lambda cid: small_jpeg()
+    s = run()
+    assert s["skipped"] >= 2 and not silo.uploads and not (store.DATA / "originals" / "a.jpg").exists()
+
+
+def test_small_backup_never_replaces_a_poster_picked_in_silo(env):
+    silo, _ = env
+    run()
+    (store.DATA / "originals" / "a.jpg").write_bytes(small_jpeg())
+    silo.uploads["a"] = jpeg((90, 10, 10))  # picked again in Silo, no overlay
+    silo.original_poster = lambda cid: silo.uploads[cid]
+    picked = silo.uploads["a"]
+    engine.restore_all()
+    assert silo.uploads["a"] == picked and store.load_state() == {}
+    # while Silo still shows the overlay, even the small backup is better
+    run()
+    (store.DATA / "originals" / "b.jpg").write_bytes(small_jpeg())
+    engine.restore_all()
+    assert Image.open(io.BytesIO(silo.uploads["b"])).size == (300, 450)

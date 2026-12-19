@@ -1,6 +1,8 @@
 """Thin HTTP clients for Sonarr and Silo."""
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import requests
 
 TIMEOUT = 30
@@ -61,6 +63,33 @@ class Silo:
         items = [i for i in r.json().get("items") or [] if str(i.get("content_id")) == str(content_id)]
         return items[0] if items else None
 
+    def _viewer(self) -> str | None:
+        """A profile on the key's own account to read the full catalog as: the household parent's,
+        which is never limited to some libraries, else any without a PIN."""
+        if getattr(self, "_viewer_id", None) is None:
+            r = self.s.get(self._abs("/api/v2/profiles"), timeout=TIMEOUT)
+            if not r.ok:
+                raise ApiError(f"Silo profiles: HTTP {r.status_code}")
+            items = [p for p in r.json().get("items") or [] if isinstance(p, dict) and p.get("id") is not None]
+            items.sort(key=lambda p: (not p.get("is_primary"), bool(p.get("has_pin")), bool(p.get("is_child"))))
+            self._viewer_id = str(items[0]["id"]) if items else ""
+        return self._viewer_id or None
+
+    def original_poster(self, content_id: str) -> bytes:
+        """The poster at full size. The admin catalog's poster_url is only the card-size (300 px)
+        copy, which is fine for a preview but not for a backup that gets overlaid and uploaded."""
+        viewer = self._viewer()
+        if not viewer:
+            raise ApiError("Silo has no profile on this API key's account to read full-size posters as")
+        r = self.s.get(self._abs(f"/api/v2/catalog/items/{quote(str(content_id), safe='')}"),
+                       params={"image_size": "original"}, headers={"X-Profile-Id": viewer}, timeout=TIMEOUT)
+        if not r.ok:
+            raise ApiError(f"Silo item {content_id}: HTTP {r.status_code} {r.text[:200]}")
+        url = (r.json() or {}).get("poster_url")
+        if not url:
+            raise ApiError(f"Silo has no full-size poster for {content_id}")
+        return self.download(url)
+
     def download_poster(self, content_id: str, path: str) -> bytes:
         try:
             return self.download(path)
@@ -71,7 +100,11 @@ class Silo:
             return self.download(fresh)
 
     def download(self, path: str) -> bytes:
-        r = self.s.get(self._abs(path), timeout=TIMEOUT)
+        url = self._abs(path)
+        if url.startswith(self.url + "/"):
+            r = self.s.get(url, timeout=TIMEOUT)
+        else:  # a presigned object-storage link: it carries its own signature, so no API key with it
+            r = requests.get(url, timeout=TIMEOUT)
         if not r.ok:
             raise ApiError(f"Silo image: HTTP {r.status_code}")
         return r.content
