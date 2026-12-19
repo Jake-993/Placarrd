@@ -299,7 +299,46 @@ def _clean(data: bytes | None) -> bool:
     return bool(data) and not has_marker(data) and not _too_small(data)
 
 
-_apply_broken = threading.Event()  # Silo's own "apply image" failed this run: go straight to downloading
+# Whether Silo's own "apply image" step works this run: None until the first try, which runs on its
+# own (the other workers wait for it), so a broken step is tried once per run and reported once.
+_apply = {"ok": None}
+_apply_lock = threading.Lock()
+
+
+def _reset_apply() -> None:
+    _apply["ok"] = None
+
+
+def _apply_via_silo(silo, cid: str, image: dict) -> bytes | None:
+    """Ask Silo to apply a provider poster, then read it back at full size. None when Silo's apply
+    step is known not to work this run (or fails now with a server error)."""
+    def attempt():
+        silo.apply_image(cid, image)
+        return silo.original_poster(cid)
+    if _apply["ok"] is False:
+        return None
+    if _apply["ok"] is None:
+        with _apply_lock:
+            if _apply["ok"] is None:
+                try:
+                    data = attempt()
+                except Exception as e:
+                    if getattr(e, "status", None) and e.status >= 500:
+                        _apply["ok"] = False
+                        _say(f"Silo couldn't apply a provider poster ({short_error(e)}), so for the rest of this run "
+                             "Placarrd downloads them from the provider and uploads them itself")
+                        return None
+                    raise
+                _apply["ok"] = True
+                return data
+        if _apply["ok"] is False:
+            return None
+    try:
+        return attempt()
+    except Exception as e:
+        if getattr(e, "status", None) and e.status >= 500:
+            return None
+        raise
 
 
 def _sized_for_upload(data: bytes) -> bytes:
@@ -331,33 +370,34 @@ def _recover(silo, cid: str, title: str, dry: bool) -> bytes | None:
         _say(f"would put a full-size poster from Silo's providers back on {title}")
         return None
     problems = []
-    for image in choices[:3]:  # best first; a dead link or tiny image moves on to the next
-        if not _apply_broken.is_set():
-            try:
-                silo.apply_image(cid, image)
-                data = silo.original_poster(cid)
-                if _clean(data):
-                    _say(f"put a full-size poster from Silo's providers back on {title}")
-                    return data
-            except Exception as e:
-                problems.append(short_error(e))
-                if getattr(e, "status", None) and e.status >= 500:
-                    _apply_broken.set()  # the same failure would repeat for every title
-                    _say(f"Silo couldn't apply a provider poster ({short_error(e)}), so for the rest of this run "
-                         "Placarrd downloads them and uploads them itself")
+    # posters the list says are big enough first, in Silo's order (best first)
+    choices = sorted(choices, key=lambda i: 0 < int(i.get("width") or 0) < MIN_POSTER_WIDTH)
+    for image in choices[:3]:  # a dead link or tiny image moves on to the next
+        try:
+            data = _apply_via_silo(silo, cid, image) if hasattr(silo, "apply_image") else None
+        except Exception as e:
+            data = None
+            problems.append(short_error(e))
+        if _clean(data):
+            _say(f"put a full-size poster from Silo's providers back on {title}")
+            return data
         if not hasattr(silo, "fetch_image"):
             continue
         try:
             data = silo.fetch_image(image)
         except Exception as e:
-            problems.append(short_error(e))
+            problems.append(f"downloading it failed: {short_error(e)}")
+            continue
+        if data is None:
+            problems.append("no downloadable link for it")
             continue
         if not _clean(data):
+            problems.append(f"the poster downloaded is only {_width(data)} px wide")
             continue
         try:
             silo.upload_poster(cid, _sized_for_upload(data))
         except Exception as e:
-            problems.append(short_error(e))
+            problems.append(f"uploading it failed: {short_error(e)}")
             continue
         _say(f"put a full-size poster from {image.get('provider_id') or 'a provider'} back on {title}")
         return data
@@ -467,7 +507,7 @@ def run(dry: bool = False, force: bool = False, wait: float = 0, kind: str | Non
         overlay = by_id.get(overlay_id) if overlay_id else None
         scope = scope_name(kind, overlay)
         partial = bool(kind or overlay_id)
-        _apply_broken.clear()
+        _reset_apply()
         CANCEL.clear()
         RUN.update(running=True, dry=dry, started=time.time(), finished=None, log=[], results=[], summary={},
                    progress=[0, 0], progress_since=None, scope=scope)
@@ -606,7 +646,7 @@ def restore_all() -> None:
         RUN.update(running=True, dry=False, started=time.time(), finished=None, log=[], results=[],
                    summary=counts, scope="restore", progress=[0, 0], progress_since=None)  # live counts
         silo = silo_client(store.load_config())
-        _apply_broken.clear()
+        _reset_apply()
         CANCEL.clear()
         state = store.load_state()
         RUN.update(progress=[0, len(state)], progress_since=time.time())

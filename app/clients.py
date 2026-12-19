@@ -1,11 +1,47 @@
 """Thin HTTP clients for Sonarr and Silo."""
 from __future__ import annotations
 
+import io
+import os
+import re
 from urllib.parse import quote
 
 import requests
 
 TIMEOUT = 30
+
+
+# Where provider poster references point. Silo's list gives plugin paths such as
+# "tmdb://poster/abc.jpg" (or TMDB's raw "/abc.jpg"); these are the CDNs its own plugins resolve them
+# to. Overridable for tests against a mock.
+TMDB_IMAGES = os.environ.get("PLACARRD_TMDB_IMAGES", "https://image.tmdb.org/t/p/original")
+TVDB_IMAGES = os.environ.get("PLACARRD_TVDB_IMAGES", "https://artworks.thetvdb.com")
+MIN_WIDTH = 500  # Silo's card-size copy is 300 px; a real poster is 1000 px or more
+_TMDB_SIZED = re.compile(r"^(https?://image\.tmdb\.org/t/p/)[a-z]+\d*(/.+)$")
+
+
+def provider_image_url(ref) -> str:
+    """A full-size, fetchable address for a poster reference from Silo's image list, or ""."""
+    ref = str(ref or "")
+    if ref.startswith("tmdb://"):
+        _, _, file = ref[len("tmdb://"):].partition("/")
+        return f"{TMDB_IMAGES}/{file.lstrip('/')}" if file else ""
+    if ref.startswith("tvdb://"):
+        return f"{TVDB_IMAGES}/{ref[len('tvdb://'):].lstrip('/')}"
+    if ref.startswith("/") and not ref.startswith("//"):
+        return f"{TMDB_IMAGES}{ref}"  # TMDB's own file_path
+    m = _TMDB_SIZED.match(ref)
+    if m:
+        return f"{m.group(1)}original{m.group(2)}"  # a sized TMDB link: ask for the original
+    return ref if ref.startswith(("http://", "https://")) else ""
+
+
+def image_width(data: bytes | None) -> int:
+    try:
+        from PIL import Image
+        return Image.open(io.BytesIO(data)).size[0]
+    except Exception:
+        return 0
 
 
 class ApiError(RuntimeError):
@@ -136,20 +172,28 @@ class Silo:
             raise ApiError(_why(r), r.status_code)
 
     def fetch_image(self, image: dict) -> bytes | None:
-        """Download one of provider_posters() ourselves: its provider link (TMDB's full-size image,
-        say), else the preview Silo links. None when neither is a fetchable address."""
-        last = None
-        for u in (image.get("original_url"), image.get("url")):
+        """Download one of provider_posters() at full size ourselves, straight from the provider's
+        CDN (see provider_image_url), else from the preview Silo links, which is often small.
+        Returns the first image at least MIN_WIDTH wide, else the widest one got. None when
+        nothing could be downloaded."""
+        best, last = None, None
+        for u in (provider_image_url(image.get("original_url")), image.get("url")):
             u = str(u or "")
             if not (u.startswith(("http://", "https://")) or (u.startswith("/") and not u.startswith("//"))):
                 continue
             try:
-                return self.download(u)
+                data = self.download(u)
             except Exception as e:  # try the next address
                 last = e
-        if last:
+                continue
+            w = image_width(data)
+            if w >= MIN_WIDTH:
+                return data
+            if best is None or w > image_width(best):
+                best = data
+        if best is None and last:
             raise last
-        return None
+        return best
 
     def download_poster(self, content_id: str, path: str) -> bytes:
         try:
