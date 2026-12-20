@@ -110,13 +110,54 @@ def test_export_import_round_trip(client):
     imported = r.json()["overlays"][0]
     assert imported["id"] != cfg["overlays"][0]["id"]
     new_asset = [l for l in imported["layers"] if l["type"] == "image"][0]["asset"]
-    assert new_asset != name and client.get(f"/api/assets/{new_asset}").status_code == 200
+    assert new_asset == name  # the same image is already here, so it's reused rather than copied
     assert client.post("/api/import", json={"nope": 1}).status_code == 400
     assert client.post("/api/import", json={"overlays": ["x", 3]}).status_code == 400
     bad = {"overlays": data["overlays"], "assets": {"../../evil.png": "bm90IGFuIGltYWdl"}}
     assert client.post("/api/import", json=bad).status_code == 200
     assert not list(store.DATA.glob("**/evil*"))
     assert len(client.get("/api/export").json()["overlays"]) == len(cfg["overlays"])
+
+
+def test_share_codes_sets_and_preview(client):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGBA", (40, 40), (0, 0, 255, 255)).save(b, "PNG")
+    name = client.post("/api/assets", files={"file": ("logo.png", b.getvalue(), "image/png")}).json()["name"]
+    cfg = client.get("/api/config").json()
+    a, c, d = cfg["overlays"][0], cfg["overlays"][1], cfg["overlays"][2]
+    a["layers"].append({"id": "img1", "type": "image", "asset": name, "x": 0, "y": 0, "w": 40, "h": 40})
+    a["show_with"], d["show_with"] = [c["id"], d["id"]], [a["id"]]
+    client.put("/api/config", json=cfg)
+    # a set of two, in the order asked for; the pair with the overlay left behind is dropped
+    r = client.get(f"/api/export?ids={d['id']},{a['id']}&name=Season%20pack&format=code").json()
+    assert r["overlays"] == 2 and r["images"] == 1 and r["name"] == "Season pack"
+    code = r["code"]
+    assert code.startswith("placarrd1:") and r["length"] == len(code)
+    f = client.get(f"/api/export?ids={a['id']}&name=Season%20pack")
+    assert 'filename="season-pack.placarrd.json"' in f.headers["content-disposition"]
+    # preview: nothing is written, images come back inline
+    before = sorted(p.name for p in store.assets_dir().iterdir())
+    p = client.post("/api/import/preview", json={"code": "  " + code[:30] + "\n" + code[30:] + " "}).json()
+    assert p["name"] == "Season pack" and [o["name"] for o in p["overlays"]] == [d["name"], a["name"]]
+    assert p["images"][name].startswith("data:image/png;base64,")
+    assert sorted(q.name for q in store.assets_dir().iterdir()) == before
+    # import only the second one; then both, and the pair between them follows the new ids
+    one = client.post("/api/import", json={"code": code, "pick": [1]}).json()["overlays"]
+    assert [o["name"] for o in one] == [a["name"]] and one[0]["show_with"] == [] and "index" not in one[0]
+    both = client.post("/api/import", json={"code": code}).json()["overlays"]
+    assert both[0]["show_with"] == [both[1]["id"]] and both[1]["show_with"] == [both[0]["id"]]
+    assert client.post("/api/import", json={"code": code, "pick": [7]}).status_code == 400
+    # broken, foreign and future codes say what's wrong
+    for bad, says in [(code[:-20], "incomplete"), ("hello", "isn't a Placarrd share code"), ("placarrd9:abc", "newer Placarrd")]:
+        r = client.post("/api/import/preview", json={"code": bad})
+        assert r.status_code == 400 and says in r.json()["detail"], r.text
+    assert client.post("/api/import", json={"placarrd": 99, "overlays": []}).status_code == 400
+    # hostile keys never survive
+    evil = {"overlays": [{"id": "x", "name": "X", "_src": 1, "layers": [{"type": "image", "asset": "a.png", "_src": "javascript:alert(1)"}]}]}
+    got = client.post("/api/import/preview", json=evil).json()["overlays"][0]
+    assert "_src" not in got and "_src" not in got["layers"][0] and got["layers"][0]["asset"] is None
 
 
 def test_optional_login(client, monkeypatch):

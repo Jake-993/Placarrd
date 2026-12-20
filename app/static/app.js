@@ -1,6 +1,9 @@
 /* Placarrd — overlay designer for Silo. No framework, no build step. */
 "use strict";
 
+// Same test as the phone @media blocks in app.css: narrow, or a touch screen held upright.
+const PHONE_QUERY = "(max-width: 820px), (pointer: coarse) and (orientation: portrait) and (max-width: 1180px)";
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const h = (tag, attrs = {}, ...kids) => {
@@ -308,7 +311,8 @@ function safeLayer(l) {
   return { ...l, id: String(l.id || "").replace(/[^A-Za-z0-9_-]/g, ""), x: N(l.x), y: N(l.y), w: Math.max(0, N(l.w, 100)), h: Math.max(0, N(l.h, 100)),
     rotation: N(l.rotation), opacity: Math.min(1, Math.max(0, N(l.opacity, 1))), radius: Math.max(0, N(l.radius)), stroke_width: Math.max(0, N(l.stroke_width)),
     from_opacity: N(l.from_opacity), to_opacity: N(l.to_opacity, 0.85), font_size: Math.max(1, N(l.font_size, 60)), letter_spacing: N(l.letter_spacing),
-    padding: N(l.padding), font_weight: N(l.font_weight, 800), fill: COLOR(l.fill), stroke: COLOR(l.stroke), color: COLOR(l.color) };
+    padding: N(l.padding), font_weight: N(l.font_weight, 800), fill: COLOR(l.fill), stroke: COLOR(l.stroke), color: COLOR(l.color),
+    _src: /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(String(l._src || "")) ? l._src : undefined };
 }
 function layerSVG(raw, v, live = true) {
   if (raw.visible === false || raw.type === "border") return ""; // drawn by borderSVG, under everything
@@ -326,7 +330,7 @@ function layerSVG(raw, v, live = true) {
     body = `<ellipse cx="${cx}" cy="${cy}" rx="${l.w / 2}" ry="${l.h / 2}" fill="${l.fill_enabled === false ? "none" : l.fill}"${st}/>`;
   } else if (l.type === "image") {
     if (!l.asset) body = `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" fill="none" stroke="#e3a33c" stroke-dasharray="8 6" stroke-width="2"/>`;
-    else body = `<image href="/api/assets/${encodeURIComponent(l.asset)}" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" preserveAspectRatio="${l.fit_mode === "stretch" ? "none" : "xMidYMid meet"}"/>`;
+    else body = `<image href="${l._src ? esc(l._src) : "/api/assets/" + encodeURIComponent(l.asset)}" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" preserveAspectRatio="${l.fit_mode === "stretch" ? "none" : "xMidYMid meet"}"/>`;
   } else if (l.type === "gradient") {
     const hz = l.direction === "horizontal";
     defs = `<linearGradient id="g${l.id}" x1="0" y1="0" x2="${hz ? 1 : 0}" y2="${hz ? 0 : 1}"><stop offset="0" stop-color="${l.fill}" stop-opacity="${l.from_opacity ?? 0}"/><stop offset="1" stop-color="${l.fill}" stop-opacity="${l.to_opacity ?? 0.85}"/></linearGradient>`;
@@ -1001,29 +1005,146 @@ function titleFor(ov) {
   if (now && gets(now)) return null;
   return lib.find(gets) || (now && matches(ov, fields(now), now.kind) ? null : lib.find((r) => matches(ov, fields(r), r.kind))) || null;
 }
-async function share(what) {
-  if (what === "import") {
-    const f = h("input", { type: "file", accept: ".json,application/json" });
-    f.onchange = async () => {
-      try {
-        const body = JSON.parse(await f.files[0].text());
-        const r = await api("/api/import", { method: "POST", body });
-        snapshot();
-        const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
-        S.cfg.overlays.splice(i + 1, 0, ...r.overlays);
-        S.ovId = r.overlays[0].id; S.sel = null;
-        await loadAssets();
-        markDirty(); drawAll();
-        toast(`Imported ${r.overlays.length} overlay${r.overlays.length === 1 ? "" : "s"}. Save to keep them.`);
-      } catch (e) { toast("Import failed: " + (e.message || "not a Placarrd file"), true); }
-    };
-    f.click();
-    return;
-  }
-  if (S.dirty) await save();
-  const a = h("a", { href: "/api/export" + (what === "one" ? "?ids=" + encodeURIComponent(S.ovId) : ""), download: "" });
-  document.body.append(a); a.click(); a.remove();
+/* ------------------------------------------------------------ sharing
+   Share: pick a set of overlays and copy it as a share code or download it as a file.
+   Import: paste a code or a link, or pick or drop a file, look at what's inside, tick what to add. */
+function modal(title, ...kids) {
+  const back = h("div", { class: "modal-back", onclick: (e) => { if (e.target === back) back.remove(); } });
+  const box = h("div", { class: "modal share-modal", role: "dialog", "aria-modal": "true", "aria-label": title }, h("h3", {}, title), ...kids);
+  back.append(box);
+  back.addEventListener("keydown", (e) => { if (e.key === "Escape") back.remove(); });
+  document.body.append(back);
+  return { back, box, close: () => back.remove() };
 }
+function copyText(ta) {
+  ta.focus(); ta.select();
+  // the Clipboard API only works on https or localhost; most self-hosted installs are plain http on the LAN
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(ta.value).then(() => true, () => document.execCommand("copy"));
+  return Promise.resolve(document.execCommand("copy"));
+}
+async function shareDialog() {
+  if (S.dirty) await save();
+  const ovs = S.cfg.overlays;
+  const picked = new Set([S.ovId]);
+  const name = h("input", { type: "text", maxlength: "80", placeholder: "Name for the set", value: cur().name || "" });
+  const list = h("div", { class: "share-list" });
+  const count = h("span", { class: "helptext" });
+  const out = h("div", { class: "share-out" });
+  const pickedIds = () => ovs.filter((o) => picked.has(o.id)).map((o) => o.id);
+  const sync = () => {
+    const n = picked.size;
+    count.textContent = `${n} of ${ovs.length} picked`;
+    $$("button[data-need]", m.box).forEach((b) => (b.disabled = !n));
+    if (n === 1 && !name.dataset.touched) name.value = ovs.find((o) => picked.has(o.id)).name || "";
+    else if (n > 1 && !name.dataset.touched) name.value = "My Placarrd overlays";
+    out.innerHTML = "";
+  };
+  name.oninput = () => (name.dataset.touched = "1");
+  for (const o of ovs) {
+    const cb = h("input", { type: "checkbox", checked: picked.has(o.id) });
+    cb.onchange = () => { cb.checked ? picked.add(o.id) : picked.delete(o.id); sync(); };
+    list.append(h("label", { class: "share-row" }, cb, h("span", { class: "share-name" }, o.name || "Overlay"),
+      h("span", { class: "share-slot" }, o.slot || "Main"), o.enabled === false ? h("span", { class: "share-off" }, "off") : null));
+  }
+  const all = (on) => { $$("input", list).forEach((cb, i) => { cb.checked = on; on ? picked.add(ovs[i].id) : picked.delete(ovs[i].id); }); sync(); };
+  const q = () => `ids=${encodeURIComponent(pickedIds().join(","))}&name=${encodeURIComponent(name.value.trim())}`;
+  const code = async () => {
+    try {
+      const r = await api(`/api/export?${q()}&format=code`);
+      const ta = h("textarea", { class: "share-code", readonly: true, rows: "4", spellcheck: "false" });
+      ta.value = r.code;
+      const kb = r.length > 1024 ? `${Math.round(r.length / 1024)} KB` : `${r.length} characters`;
+      out.innerHTML = "";
+      out.append(ta, h("p", { class: "helptext" }, `${r.overlays} overlay${r.overlays === 1 ? "" : "s"}, ${kb}. ` +
+        (r.images ? `It carries ${r.images} image${r.images === 1 ? "" : "s"}, which makes it long, so a file may be easier to send. ` : "") +
+        "Paste it into Share → Import in any Placarrd."));
+      toast((await copyText(ta)) ? "Share code copied" : "Select the code and copy it");
+    } catch (e) { toast(e.message, true); }
+  };
+  const file = () => {
+    const a = h("a", { href: `/api/export?${q()}`, download: "" });
+    document.body.append(a); a.click(); a.remove();
+  };
+  const m = modal("Share overlays",
+    h("p", { class: "helptext" }, "Pick the overlays to share. Their rules, designs and images go with them; your settings, keys and library don't."),
+    h("label", { class: "field" }, h("span", {}, "Name"), name),
+    h("div", { class: "share-bar" }, count, h("span", {}, h("button", { class: "linkish", type: "button", onclick: () => all(true) }, "All"), " · ",
+      h("button", { class: "linkish", type: "button", onclick: () => all(false) }, "None"))),
+    list, out,
+    h("div", { class: "modal-actions" },
+      h("button", { class: "btn", "data-need": "1", onclick: code }, "Copy share code"),
+      h("button", { class: "btn", "data-need": "1", onclick: file }, "Download file"),
+      h("button", { class: "btn ghost", onclick: () => m.close() }, "Close")));
+  sync();
+  list.querySelector("input:checked")?.scrollIntoView({ block: "nearest" });
+  name.focus();
+}
+function importDialog() {
+  let src = null, got = null;
+  const keep = new Set();
+  const ta = h("textarea", { class: "share-code", rows: "3", spellcheck: "false", placeholder: "Paste a share code (placarrd1:…) or a link to a .placarrd.json file" });
+  const pickF = h("input", { type: "file", accept: ".json,application/json", hidden: true });
+  const shown = h("div", { class: "share-preview" });
+  const go = h("button", { class: "btn", disabled: true }, "Import");
+  const look = async (body) => {
+    src = body; got = null; keep.clear(); go.disabled = true;
+    shown.innerHTML = ""; shown.append(h("p", { class: "helptext" }, "Reading…"));
+    try { got = await api("/api/import/preview", { method: "POST", body }); }
+    catch (e) { shown.innerHTML = ""; shown.append(h("p", { class: "share-err" }, e.message)); return; }
+    got.overlays.forEach((o) => keep.add(o.index));
+    drawShown();
+  };
+  const drawShown = () => {
+    shown.innerHTML = "";
+    const n = got.overlays.length;
+    shown.append(h("p", { class: "share-set" }, h("b", {}, got.name || "Shared overlays"), ` · ${n} overlay${n === 1 ? "" : "s"}`));
+    const grid = h("div", { class: "share-grid" });
+    for (const raw of got.overlays) {
+      // a preview copy whose images come from the file itself; nothing is saved until Import
+      const o = { ...raw, layers: raw.layers.map((l) => (l.type === "image" && got.images[l.asset] ? { ...l, _src: got.images[l.asset] } : l)) };
+      const need = needs(o);
+      const cb = h("input", { type: "checkbox", checked: keep.has(o.index) });
+      cb.onchange = () => { cb.checked ? keep.add(o.index) : keep.delete(o.index); label(); };
+      grid.append(h("label", { class: "share-card" }, miniPoster(o),
+        h("span", { class: "share-cap" }, cb, h("span", {}, h("b", {}, o.name || "Overlay"), h("i", {}, o.slot || "Main"),
+          need.ok ? null : h("em", {}, `Needs ${need.missing.join(need.any ? " or " : " and ")}`)))));
+    }
+    shown.append(grid);
+    label();
+  };
+  const label = () => { const n = keep.size; go.disabled = !n; go.textContent = n ? `Import ${n} overlay${n === 1 ? "" : "s"}` : "Import"; };
+  const readFile = async (f) => {
+    if (!f) return;
+    try { await look({ file: JSON.parse(await f.text()) }); }
+    catch { shown.innerHTML = ""; shown.append(h("p", { class: "share-err" }, "That file isn't a Placarrd export")); }
+  };
+  let t;
+  ta.oninput = () => { clearTimeout(t); const v = ta.value.trim(); if (v) t = setTimeout(() => look({ code: v }), 350); };
+  pickF.onchange = () => readFile(pickF.files[0]);
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      const r = await api("/api/import", { method: "POST", body: { ...src, pick: [...keep] } });
+      snapshot();
+      const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
+      S.cfg.overlays.splice(i + 1, 0, ...r.overlays);
+      S.ovId = r.overlays[0].id; S.sel = null;
+      await loadAssets();
+      markDirty(); drawAll();
+      m.close();
+      toast(`Imported ${r.overlays.length} overlay${r.overlays.length === 1 ? "" : "s"}. Save to keep them.`);
+    } catch (e) { toast("Import failed: " + e.message, true); label(); }
+  };
+  const m = modal("Import overlays", ta,
+    h("p", { class: "helptext" }, "Or ", h("button", { class: "linkish", type: "button", onclick: () => pickF.click() }, "choose a file"), " (you can drop one here too)."),
+    pickF, shown,
+    h("div", { class: "modal-actions" }, go, h("button", { class: "btn ghost", onclick: () => m.close() }, "Cancel")));
+  m.box.addEventListener("dragover", (e) => { e.preventDefault(); m.box.classList.add("drop"); });
+  m.box.addEventListener("dragleave", () => m.box.classList.remove("drop"));
+  m.box.addEventListener("drop", (e) => { e.preventDefault(); m.box.classList.remove("drop"); readFile(e.dataTransfer.files[0]); });
+  ta.focus();
+}
+function share(what) { what === "import" ? importDialog() : shareDialog(); }
 function overlayAction(act) {
   const list = S.cfg.overlays, i = list.findIndex((o) => o.id === S.ovId);
   if (i < 0) return;
@@ -1493,7 +1614,7 @@ async function libPreview(r) {
   const img = h("img", { alt: r.title });
   const names = r.overlays.map(ovName);
   box.append(img, h("h3", {}, r.title), h("p", { class: "why" }, names.length ? names.join(" + ") : "No overlay today"));
-  if (matchMedia("(max-width: 820px)").matches) box.scrollIntoView({ block: "start", behavior: "smooth" }); // phones show it above the list
+  if (matchMedia(PHONE_QUERY).matches) box.scrollIntoView({ block: "start", behavior: "smooth" }); // phones show it above the list
   box.append(h("button", { class: "btn ghost", onclick: () => { show("designer"); S.pickedSource = true; $("#source").value = r.content_id; setSource(r.content_id); } }, "Open in designer"));
   const chosen = r.overlays.map((id) => S.cfg.overlays.find((o) => o.id === id)).filter(Boolean)
     .sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));

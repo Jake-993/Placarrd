@@ -7,7 +7,7 @@ Everything Placarrd's pages do is also available to other programs through a RES
 | Area | What you can do |
 |---|---|
 | System | `GET /health`, `GET /status` (run state, counts, service health: cheap enough to poll), test connections, field list, rotate the key |
-| Overlays | List, add, change, switch on or off, reorder, delete, preview on any poster, export and import. Set active dates (`active: {from, to}`) and add the seasonal pack |
+| Overlays | List, add, change, switch on or off, reorder, delete, preview on any poster, share as a file or share code, look inside a shared set and import all or some of it. Set active dates (`active: {from, to}`) and add the seasonal pack |
 | Library | List and search titles (by kind, overlay, label, TMDB/TVDB/IMDb id), read every field, get the clean or previewed poster, refresh one title now |
 | Labels | Put a label on a title, with optional text and expiry, by Silo id or TMDB/TVDB/IMDb id |
 | Runs | Start a run or dry run (everything, only Movies or Shows with `kind`, or one overlay with `overlay`), follow its progress, time left and log, restore every original poster |
@@ -31,6 +31,19 @@ Give an overlay the rule **Labels set through the API contains requested** and t
 ```bash
 curl -X PATCH -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
   http://placarrd:7272/api/v1/overlays/a1b2c3d4 -d '{"active": {"from": "10-01", "to": "10-31"}}'
+```
+
+**Sharing overlays** works the same way as in the designer:
+
+```bash
+# a share code for two overlays
+curl -H "X-Api-Key: $KEY" "http://placarrd:7272/api/v1/overlays/export?ids=a1b2c3d4,e5f6a7b8&name=Holiday%20pack&format=code"
+# what a code (or {"url": ...}, or a file) holds, without adding anything
+curl -X POST -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
+  http://placarrd:7272/api/v1/overlays/import/preview -d '{"code": "placarrd1:..."}'
+# add the first and third of them
+curl -X POST -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
+  http://placarrd:7272/api/v1/overlays/import -d '{"code": "placarrd1:...", "pick": [0, 2]}'
 ```
 
 Within v1, endpoints and fields are only ever added, never renamed or removed.
