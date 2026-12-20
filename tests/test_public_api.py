@@ -327,6 +327,32 @@ def test_system_and_misc(env):
     assert c.post("/api/v1/webhooks/token").json()["sonarr_path"] != old
 
 
+def test_placeholder_trailer_quality(env):
+    _, c = env
+    from app import placeholders
+    t = c.get("/api/v1/placeholders/trailers").json()
+    assert t["enabled"] is False and t["quality"] == "720p" and t["choices"] == ["360p", "480p", "720p", "1080p", "best"]
+    assert t["titles"] == [] and t["per_run"] == 3
+    t = c.patch("/api/v1/placeholders/trailers", json={"enabled": True, "quality": "1080p"}).json()
+    assert t["enabled"] is True and t["quality"] == "1080p"
+    assert store.load_config()["sources"]["placeholders"]["trailer_quality"] == "1080p"
+    assert c.patch("/api/v1/placeholders/trailers", json={"quality": "8k"}).status_code == 422
+    # the generic settings route takes it too, and checks it the same way
+    assert c.patch("/api/v1/settings", json={"sources": {"placeholders": {"trailer_quality": "480p"}}}).status_code == 200
+    assert c.patch("/api/v1/settings", json={"sources": {"placeholders": {"trailer_quality": "huge"}}}).status_code == 400
+    assert c.get("/api/v1/placeholders/trailers").json()["quality"] == "480p"
+    placeholders.save_state({"movie:1": {"title": "Soon", "release": "2027-01-01", "trailer_state": {
+        "state": "done", "quality": "1080p", "height": 1080, "want": "480p", "why": "blocked", "tried": 1766000000}},
+        "movie:2": {"title": "Later", "release": "2027-02-01"}})
+    rows = c.get("/api/v1/placeholders/trailers").json()["titles"]
+    assert [(r["key"], r["state"], r["quality"], r["want"]) for r in rows] == [("movie:1", "done", "1080p", "480p"), ("movie:2", "waiting", None, None)]
+    spec = c.get("/api/v1/openapi.json").json()
+    assert "patch" in spec["paths"]["/placeholders/trailers"] and "get" in spec["paths"]["/placeholders/trailers"]
+    svc = next(s for s in c.get("/api/v1/services").json() if s["key"] == "placeholders")
+    q = next(i for i in svc["setting_info"] if i["key"] == "trailer_quality")
+    assert q["type"] == "choice" and q["default"] == "720p" and q["choices"][0][0] == "360p"
+
+
 def test_images(env):
     _, c = env
     b = io.BytesIO()
