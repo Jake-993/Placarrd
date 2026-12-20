@@ -6,7 +6,8 @@ Rule-based poster overlays and collections for [Silo](https://siloserver.org). P
 
 ## Features
 
-- **Overlays from rules**: *Season 3 in 5 days*, *Leaving in 6 days*, *#2 on the server*, *4K*, *Trending this week* and more, all editable. 18 starters included.
+- **Overlays from rules**: *Season 3 in 5 days*, *Leaving in 6 days*, *#2 on the server*, *4K*, *Trending this week* and more, all editable. 24 starters included.
+- **Seasonal overlays**: give any overlay dates and it switches itself on each year. Includes a pack of decorated frames: Christmas tinsel, New Year confetti, winter snow, Valentine's hearts, Easter bunting, summer and Halloween cobwebs.
 - **Visual designer**: text, shapes, ribbons, fades and your own images, previewed on your real library, with a TV preview that flags text too small to read from the sofa.
 - **Share overlays**: send a set as a share code or file, and preview someone else's before importing it.
 - **Many sources**: Silo, Sonarr, Radarr, Maintainerr, Tautulli, Tracearr, TMDB, Trakt, Simkl and Seerr. All optional.

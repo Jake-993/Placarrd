@@ -333,7 +333,9 @@ def test_images(env):
     Image.new("RGBA", (20, 10)).save(b, "PNG")
     r = c.post("/api/v1/images", files={"file": ("logo.png", b.getvalue(), "image/png")})
     assert r.status_code == 201 and r.json()["name"] == "logo.png"
-    assert c.get("/api/v1/images").json() == ["logo.png"]
+    got = c.get("/api/v1/images").json()
+    assert got[0] == "logo.png" and "christmas-tinsel.png" in got  # yours, then the built-in ones
+    assert c.delete("/api/v1/images/christmas-tinsel.png").status_code == 409
     assert c.get("/api/v1/images/logo.png").headers["content-type"] == "image/png"
     assert c.delete("/api/v1/images/logo.png").status_code == 204
     assert c.get("/api/v1/images/logo.png").status_code == 404
@@ -396,6 +398,59 @@ def test_overlay_preview_with_others(env, monkeypatch):
     assert len(drawn[-1]) == n_req  # switched off: never drawn
     c.get("/api/v1/overlays/base/preview?content_id=sample:movie&with=auto")
     assert len(drawn[-1]) == n_base
+
+
+def test_active_dates(env):
+    from datetime import date, timedelta
+    _, c = env
+    today, tomorrow = date.today(), date.today() + timedelta(days=1)
+    md = lambda d: d.strftime("%m-%d")
+    now = {"name": "Now", "slot": "Corner", "active": {"from": md(today), "to": md(today)},
+           "layers": [{"type": "rect", "x": 0, "y": 0, "w": 10, "h": 10}]}
+    r = c.post("/api/v1/overlays", json=now)
+    nid = r.json()["id"]
+    assert r.status_code == 201 and r.json()["active"] == now["active"] and r.json()["active_now"] is True
+    later = c.post("/api/v1/overlays", json={**now, "name": "Later", "slot": "Tag", "active": {"from": md(tomorrow), "to": md(tomorrow)}}).json()
+    assert later["active_now"] is False
+    assert c.get("/api/v1/overlays/req").json()["active_now"] is True and c.get("/api/v1/overlays/req").json().get("active") is None
+    assert [o["name"] for o in c.get("/api/v1/overlays?active_now=false").json()] == ["Later"]
+    # dates and no rules: every title gets it while they last
+    lib = {t["content_id"]: t["overlays"] for t in c.get("/api/v1/library").json()["items"]}
+    assert all(nid in lib[k] for k in ("m1", "m2", "s1"))
+    assert not any(later["id"] in got for got in lib.values())
+    bad = c.patch(f"/api/v1/overlays/{later['id']}", json={"active": {"from": "02-30", "to": "03-01"}})
+    assert bad.status_code == 400 and "month-day" in bad.json()["detail"]
+    easter = c.patch(f"/api/v1/overlays/{later['id']}", json={"active": {"from": "Easter - 2", "to": "easter+1"}}).json()
+    assert easter["active"] == {"from": "easter-2", "to": "easter+1"}
+    assert c.patch(f"/api/v1/overlays/{later['id']}", json={"active": None}).json().get("active") is None
+
+
+def test_seasonal_pack(env):
+    _, c = env
+    pack = c.get("/api/v1/overlays/presets?seasonal=true").json()
+    assert pack and all(p["active"] and p["enabled"] is False for p in pack)
+    assert not any(p.get("active") for p in c.get("/api/v1/overlays/presets?seasonal=false").json())
+    assert "christmas-tinsel.png" in c.get("/api/v1/images").json()
+    assert c.get("/api/v1/images/christmas-tinsel.png").status_code == 200
+    r = c.post("/api/v1/overlays/presets/seasonal?names=Christmas,halloween")
+    assert r.status_code == 201 and [o["name"] for o in r.json()] == ["Christmas", "Halloween"] and r.json()[0]["enabled"]
+    assert c.post("/api/v1/overlays/presets/seasonal?names=Christmas").json() == []  # already there
+    added = c.post("/api/v1/overlays/presets/seasonal?enabled=false").json()
+    assert "Christmas" not in [o["name"] for o in added] and len(added) == len(pack) - 2
+    assert c.post("/api/v1/overlays/presets/seasonal?names=Arbor day").status_code == 400
+    names = [o["name"] for o in c.get("/api/v1/overlays").json()]
+    assert names[:2] == ["Requested", "Base"] and names.count("Christmas") == 1
+
+
+def test_sharing_a_seasonal_frame_leaves_out_built_in_images(env):
+    _, c = env
+    xmas = c.post("/api/v1/overlays/presets/seasonal?names=Christmas").json()[0]
+    got = c.get(f"/api/v1/overlays/export?ids={xmas['id']}&format=code").json()
+    assert got["overlays"] == 1 and got["images"] == 0  # every install has them, so the code stays short
+    pre = c.post("/api/v1/overlays/import/preview", json={"code": got["code"]}).json()
+    assert pre["overlays"][0]["layers"][0]["asset"] == "christmas-tinsel.png"
+    added = c.post("/api/v1/overlays/import", json={"code": got["code"]}).json()
+    assert added[0]["layers"][0]["asset"] == "christmas-tinsel.png" and added[0]["active"] == xmas["active"]
 
 
 def test_overlay_readability(env):

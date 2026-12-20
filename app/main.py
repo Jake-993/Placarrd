@@ -23,7 +23,7 @@ from . import collections, collections_api, engine, languages, lists, live, plac
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
-from .templating import OPS
+from .templating import OPS, normalise_active
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 ROOT = Path(__file__).resolve().parent
@@ -108,6 +108,14 @@ def _validate(cfg) -> dict:
         ov["layers"] = [l for l in ov["layers"] if isinstance(l, dict)]
         if not isinstance(ov.get("sample"), dict):
             ov["sample"] = {}
+        try:
+            active = normalise_active(ov.get("active"))
+        except ValueError as e:
+            raise HTTPException(400, f"Overlay {i + 1} ({ov['name']}): {e}")
+        if active:
+            ov["active"] = active
+        else:
+            ov.pop("active", None)
     for ov in ovs:  # pairs with deleted overlays go
         ov["show_with"] = [x for x in dict.fromkeys(ov["show_with"]) if x in seen]
     cols = cfg.get("collections", [])
@@ -264,12 +272,13 @@ def _rows() -> tuple[list, dict, dict]:
     """(rows, rows by content id, source errors) from the cached data."""
     inp = _cache["inputs"]
     got = _cache.get("rows")
-    if not got or got[0] is not inp:
+    day = engine.Clock(store.load_config()["timezone"]).today  # overlays with active dates switch on and off at midnight: re-pick on a new day
+    if not got or got[0] is not inp or got[3] != day:
         with _rows_lock:
             inp, got = _cache["inputs"], _cache.get("rows")
-            if not got or got[0] is not inp:
+            if not got or got[0] is not inp or got[3] != day:
                 rows = engine.build_rows(store.load_config(), inp[1], inp[2])
-                got = _cache["rows"] = (inp, rows, {r["content_id"]: r for r in rows})
+                got = _cache["rows"] = (inp, rows, {r["content_id"]: r for r in rows}, day)
     engine.relabel(got[1], store.load_config())  # labels set through the API since
     return got[1], got[2], got[0][3]
 
@@ -407,7 +416,8 @@ ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,80}\.png$")
 
 @app.get("/api/assets")
 def list_assets():
-    return sorted(f.name for f in store.assets_dir().glob("*.png"))
+    own = sorted(f.name for f in store.assets_dir().glob("*.png"))
+    return own + [n for n in store.builtin_assets() if n not in own]
 
 
 @app.post("/api/assets")
@@ -435,8 +445,8 @@ async def upload_asset(request: Request):
 
 @app.get("/api/assets/{name}")
 def get_asset(name: str):
-    f = store.assets_dir() / name
-    if not ASSET_RE.match(name) or not f.exists():
+    f = store.asset_path(name) if ASSET_RE.match(name) else None
+    if f is None:
         raise HTTPException(404)
     return FileResponse(f, media_type="image/png")
 
@@ -445,6 +455,8 @@ def get_asset(name: str):
 def delete_asset(name: str):
     f = store.assets_dir() / name
     if not ASSET_RE.match(name) or not f.exists():
+        if ASSET_RE.match(name) and name in store.builtin_assets():
+            raise HTTPException(409, "This image comes with Placarrd, so it can't be deleted")
         raise HTTPException(404)
     f.unlink()
     return {"ok": True}

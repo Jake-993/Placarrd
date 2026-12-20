@@ -218,21 +218,20 @@ def _shape_layer(layer: dict, W: int, H: int, sx: float, sy: float):
 
 
 @lru_cache(maxsize=64)
-def _asset(name: str, mtime: float) -> Image.Image | None:
-    from .store import assets_dir
+def _asset(path: str, mtime: float) -> Image.Image | None:
     try:
-        return Image.open(assets_dir() / name).convert("RGBA")
+        return Image.open(path).convert("RGBA")
     except Exception:
         return None
 
 
 def _image_layer(layer: dict, W: int, H: int, sx: float, sy: float):
-    from .store import assets_dir
+    from .store import asset_path
     name = str(layer.get("asset") or "")
-    f = assets_dir() / name
-    if not name or "/" in name or "\\" in name or not f.exists():
+    f = asset_path(name)
+    if f is None:
         return None
-    src = _asset(name, f.stat().st_mtime)
+    src = _asset(str(f), f.stat().st_mtime)
     if src is None:
         return None
     x, y = layer["x"] * sx, layer["y"] * sy

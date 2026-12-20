@@ -161,6 +161,10 @@ input[type=number]::-webkit-inner-spin-button { display: none; }
 .menu.open { display: block; }
 .menu button { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 2px; cursor: pointer; }
 .menu button:hover { background: #2a2723; }
+.menu button .menu-dim { margin-left: auto; color: var(--dim); font-size: 11px; white-space: nowrap; }
+.active-end { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; }
+.active-end select { flex: 1; min-width: 0; }
+.active-end input.day { width: 70px; flex: none; }
 
 .inspector { flex: 1; overflow: auto; border-bottom: 0; }
 .insp-sec { padding: 10px 14px 12px; border-top: 1px solid var(--line); }

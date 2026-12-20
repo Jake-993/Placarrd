@@ -70,13 +70,38 @@ def plate(text: str, fill: str, color: str, y: int = 520, w: int = 620) -> list[
     return _label("Plate", text, fill, color, {"x": 30, "y": y, "w": w, "h": 130}, 14, 96, 700, 20, 30)
 
 
+def decoration(asset: str) -> list[dict]:
+    """A full-poster seasonal frame: one of the images that ship with Placarrd (app/assets/seasonal)."""
+    return [{"id": _id(), "name": "Decoration", "type": "image", "x": 0, "y": 0, "w": 1000, "h": 1500, "rotation": 0,
+             "asset": asset, "fit_mode": "stretch", "opacity": 1, "visible": True}]
+
+
 def C(field, op, value="", value2=""):
     return {"field": field, "op": op, "value": value, "value2": value2}
 
 
-def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=None):
-    return {"id": _id(), "name": name, "enabled": enabled, "slot": slot, "applies": applies,
-            "match": match, "conditions": conds, "layers": layers, "sample": sample or {}}
+def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=None, active=None):
+    out = {"id": _id(), "name": name, "enabled": enabled, "slot": slot, "applies": applies,
+           "match": match, "conditions": conds, "layers": layers, "sample": sample or {}}
+    if active:
+        out["active"] = {"from": active[0], "to": active[1]}
+    return out
+
+
+def seasonal_overlays(enabled: bool = False) -> list[dict]:
+    """The seasonal pack: decorated frames (tinsel, snow, confetti, hearts, bunting, cobwebs) that switch themselves
+    on and off with their active dates, every year. They have their own slot, so they go with everything else, and
+    they sit at the bottom of the list so other overlays draw on top of them.
+    Off until picked, so nobody's posters change on the first of the month without asking."""
+    return [
+        ov("Christmas", "Season", "both", [], decoration("christmas-tinsel.png"), enabled=enabled, active=("12-01", "12-27")),
+        ov("New Year", "Season", "both", [], decoration("new-year-confetti.png"), enabled=enabled, active=("12-28", "01-02")),
+        ov("Winter", "Season", "both", [], decoration("winter-snow.png"), enabled=enabled, active=("01-03", "02-06")),
+        ov("Valentine's", "Season", "both", [], decoration("valentine-hearts.png"), enabled=enabled, active=("02-07", "02-14")),
+        ov("Easter", "Season", "both", [], decoration("easter-bunting.png"), enabled=enabled, active=("easter-2", "easter+1")),
+        ov("Summer holidays", "Season", "both", [], decoration("summer-sun.png"), enabled=enabled, active=("07-15", "08-31")),
+        ov("Halloween", "Season", "both", [], decoration("halloween-cobwebs.png"), enabled=enabled, active=("10-01", "10-31")),
+    ]
 
 
 def missing_overlay() -> dict:
@@ -151,6 +176,8 @@ def default_overlays() -> list[dict]:
            plate("IMDb {silo.rating_imdb}", "#F5C518", INK), enabled=False, sample={"silo.rating_imdb": 8.1}),
         ov("Rotten Tomatoes", "Rating", "both", [C("silo.rating_rt_critic", "gte", 75)],
            plate("RT {silo.rating_rt_critic}%", RED, BONE), enabled=False, sample={"silo.rating_rt_critic": 94}),
+        # ---- seasonal frames: last, so everything else draws on top; only between their dates ----
+        *seasonal_overlays(),
     ])
 
 

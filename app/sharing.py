@@ -44,7 +44,7 @@ def bundle(overlays: list[dict], ids: list[str] | None = None, name: str = "") -
         o["show_with"] = [x for x in o.get("show_with") or [] if x in inside]  # pairs with overlays left behind go
         for l in o.get("layers") or []:
             a = l.get("asset")
-            f = store.assets_dir() / str(a or "")
+            f = store.assets_dir() / str(a or "")  # built-in images (the seasonal pack's) aren't sent: every install has them
             if l.get("type") == "image" and a and ASSET_RE.match(a) and f.exists():
                 assets[a] = base64.b64encode(f.read_bytes()).decode()
         out.append(o)
@@ -202,7 +202,7 @@ def unpack(b: dict, pick: list[int] | None = None, save: bool = True) -> dict:
             l["id"] = uuid.uuid4().hex[:8]
             if l.get("type") == "image":
                 a = l.get("asset")
-                l["asset"] = renamed.get(a, a) if save else (a if a in previews else None)
+                l["asset"] = renamed.get(a, a) if save else (a if a in previews or a in store.builtin_assets() else None)
             layers.append(l)
         o["layers"] = layers
         if not save:
