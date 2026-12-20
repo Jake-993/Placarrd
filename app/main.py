@@ -19,7 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 from typing import Literal, Optional
 
-from . import collections, collections_api, engine, languages, lists, live, placeholders, store, updates, version, webhooks
+from . import collections, collections_api, engine, languages, lists, live, placeholders, sharing, store, updates, version, webhooks
 from .designs import default_overlays
 from .render import render_to_jpeg
 from .sources import FIELDS, SAMPLES, SOURCES, TYPES, test_source
@@ -452,61 +452,50 @@ def delete_asset(name: str):
 
 # ---------------------------------------------------------------- sharing designs
 @app.get("/api/export")
-def export(ids: str = ""):
-    """Overlays plus the images they use, as one file someone else can import."""
-    import base64
-    cfg = store.load_config()
-    want = {i for i in ids.split(",") if i}
-    ovs = [o for o in cfg["overlays"] if not want or o["id"] in want]
-    assets = {}
-    for o in ovs:
-        for l in o["layers"]:
-            name = l.get("asset")
-            f = store.assets_dir() / str(name or "")
-            if l.get("type") == "image" and name and ASSET_RE.match(name) and f.exists():
-                assets[name] = base64.b64encode(f.read_bytes()).decode()
-    body = {"placarrd": 1, "overlays": ovs, "assets": assets}
-    fname = "placarrd-overlays.json" if len(ovs) != 1 else re.sub(r"[^A-Za-z0-9-]+", "-", ovs[0]["name"]).strip("-").lower() + ".placarrd.json"
-    return Response(json.dumps(body, indent=2), media_type="application/json",
-                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+def export(ids: str = "", name: str = "", format: Literal["file", "code"] = "file"):
+    """Overlays plus the images they use, as a file or a share code someone else can import."""
+    b = sharing.bundle(store.load_config()["overlays"], ids.split(","), name)
+    if not b["overlays"]:
+        raise HTTPException(404, "No overlays with those ids")
+    if format == "code":
+        code = sharing.to_code(b)
+        return {"code": code, "name": b["name"], "overlays": len(b["overlays"]), "images": len(b["assets"]), "length": len(code)}
+    return Response(json.dumps(b, indent=2), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{sharing.file_name(b)}"'})
 
 
-@app.post("/api/import")
-async def import_overlays(request: Request):
-    """Accepts an export file; saves its images and returns its overlays with fresh ids."""
-    import base64
-    import uuid
-    from PIL import Image
+async def _shared(request: Request):
     try:
         body = await request.json()
     except Exception:
         raise HTTPException(400, "That file isn't a Placarrd export")
-    if not isinstance(body, dict) or not isinstance(body.get("overlays"), list):
-        raise HTTPException(400, "That file isn't a Placarrd export")
-    renamed = {}
-    for name, b64 in (body.get("assets") or {}).items():
-        try:
-            im = Image.open(io.BytesIO(base64.b64decode(b64)))
-            im.load()
-        except Exception:
-            continue
-        stem = re.sub(r"[^A-Za-z0-9 _.-]", "", Path(str(name)).stem).strip(" .")[:60] or "image"
-        new, n = f"{stem}.png", 2
-        while (store.assets_dir() / new).exists():
-            new, n = f"{stem}-{n}.png", n + 1
-        im.convert("RGBA").save(store.assets_dir() / new, "PNG")
-        renamed[name] = new
-    out = []
-    for o in body["overlays"]:
-        if not isinstance(o, dict) or not isinstance(o.get("layers"), list):
-            continue
-        o = {**o, "id": uuid.uuid4().hex[:8]}
-        o["layers"] = [{**l, "id": uuid.uuid4().hex[:8], **({"asset": renamed.get(l.get("asset"), l.get("asset"))} if l.get("type") == "image" else {})}
-                       for l in o["layers"] if isinstance(l, dict)]
-        out.append(_validate({"overlays": [o]})["overlays"][0])
-    if not out:
-        raise HTTPException(400, "No overlays in that file")
-    return {"overlays": out, "assets": list(renamed.values())}
+    try:
+        return sharing.read(body)
+    except sharing.ShareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/import/preview")
+async def import_preview(request: Request):
+    """What a file, share code or link holds, without saving anything. Image layers point at "images"."""
+    b, pick = await _shared(request)
+    try:
+        return sharing.unpack(b, pick, save=False)
+    except sharing.ShareError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/import")
+async def import_overlays(request: Request):
+    """Accepts an export file, {"code": ...} or {"url": ...} (with an optional "pick" list of positions);
+    saves its images and returns its overlays with fresh ids. The overlays themselves aren't saved."""
+    b, pick = await _shared(request)
+    try:
+        got = sharing.unpack(b, pick)
+    except sharing.ShareError as e:
+        raise HTTPException(400, str(e))
+    out = _validate({"overlays": got["overlays"]})["overlays"]
+    return {"name": got["name"], "overlays": out, "assets": got["assets"]}
 
 
 # ---------------------------------------------------------------- runs

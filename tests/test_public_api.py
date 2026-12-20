@@ -171,6 +171,48 @@ def test_overlay_export_import_and_preview(env):
     assert len(c.get("/api/v1/overlays/presets").json()) > 3
 
 
+def test_share_codes_and_links(env, monkeypatch):
+    _, c = env
+    code = c.get("/api/v1/overlays/export?ids=req,base&format=code&name=Pack").json()
+    assert code["overlays"] == 2 and code["code"].startswith("placarrd1:")
+    assert c.get("/api/v1/overlays/export?ids=nope").status_code == 404
+    prev = c.post("/api/v1/overlays/import/preview", json={"code": code["code"]}).json()
+    assert prev["name"] == "Pack" and [o["index"] for o in prev["overlays"]] == [0, 1]
+    assert len(c.get("/api/v1/overlays").json()) == 2  # a preview adds nothing
+    got = c.post("/api/v1/overlays/import?position=top", json={"code": code["code"], "pick": [1]}).json()
+    assert [o["name"] for o in got] == ["Base"] and c.get("/api/v1/overlays").json()[0]["id"] == got[0]["id"]
+
+    import requests
+
+    class Resp:
+        def __init__(self, body):
+            self.raw = io.BytesIO(body.encode())
+            self.raw.read = lambda n, decode_content=True, _r=self.raw: _r.getvalue()[:n]
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def raise_for_status(self): pass
+
+    asked = []
+    pages = {"https://gist.githubusercontent.com/someone/abc123/raw": code["code"] + "\n",
+             "https://example.com/pack.placarrd.json": c.get("/api/v1/overlays/export?ids=req").text}
+
+    def fake_get(url, **kw):
+        asked.append(url)
+        if url not in pages:
+            raise requests.ConnectionError("nope")
+        return Resp(pages[url])
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    r = c.post("/api/v1/overlays/import/preview", json={"url": "https://gist.github.com/someone/abc123"})
+    assert r.status_code == 200 and len(r.json()["overlays"]) == 2 and asked[-1].endswith("/abc123/raw")
+    r = c.post("/api/v1/overlays/import", json={"code": "https://example.com/pack.placarrd.json"})  # a link pasted in the code box
+    assert r.status_code == 201 and [o["name"] for o in r.json()] == ["Requested"]
+    r = c.post("/api/v1/overlays/import", json={"url": "https://example.com/missing"})
+    assert r.status_code == 400 and "Couldn't download" in r.json()["detail"]
+    assert c.post("/api/v1/overlays/import", json={"url": "file:///etc/passwd"}).status_code == 400
+    assert "/overlays/import/preview" in c.get("/api/v1/openapi.json").json()["paths"]
+
+
 # ------------------------------------------------------------------ library and labels
 def test_library(env):
     _, c = env

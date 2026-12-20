@@ -130,15 +130,25 @@ async def main():
 
         print("share")
         n_before = len((await cfg())["overlays"])
+        await pg.click("#shareBtn"); await pg.click("#shareMenu button[data-share=share]")
+        await pg.wait_for_selector(".share-row")
+        expect(await pg.locator(".share-row input:checked").count() == 1, "share dialog starts with this overlay ticked")
+        await pg.click(".share-modal button:has-text('Copy share code')"); await pg.wait_for_timeout(500)
+        code = await pg.input_value(".share-out textarea")
+        expect(code.startswith("placarrd1:"), f"share code ({len(code)} characters)")
         async with pg.expect_download() as dl:
-            await pg.click("#shareBtn"); await pg.click("#shareMenu button[data-share=one]")
+            await pg.click(".share-modal button:has-text('Download file')")
         path = await (await dl.value).path()
         exported = json.load(open(path))
         expect(len(exported["overlays"]) == 1, f"export one overlay ({(await dl.value).suggested_filename})")
+        await pg.click(".share-modal button:has-text('Close')")
+        await pg.click("#shareBtn"); await pg.click("#shareMenu button[data-share=import]")
         async with pg.expect_file_chooser() as fc:
-            await pg.click("#shareBtn"); await pg.click("#shareMenu button[data-share=import]")
+            await pg.click(".share-modal button:has-text('choose a file')")
         await (await fc.value).set_files(path)
         await pg.wait_for_timeout(800)
+        expect(await pg.locator(".share-card").count() == 1, "import previews the file")
+        await pg.click(".share-modal .modal-actions .btn >> nth=0"); await pg.wait_for_timeout(800)
         expect(len((await cfg())["overlays"]) == n_before + 1, "import adds the overlay back")
 
         print("save and reload")
