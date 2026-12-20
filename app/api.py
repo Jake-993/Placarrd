@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, engine, labels, live, placeholders, store, updates, version, webhooks
 from .designs import default_overlays
-from .render import render_to_jpeg
+from .render import TV_CARD_PX, TV_MIN_FONT, readability, render_to_jpeg
 from .sources import SAMPLES, SOURCES
 from .templating import paired
 
@@ -539,6 +539,38 @@ def preview_overlay(overlay_id: str,
     chosen = [o for o in cfg["overlays"] if o["id"] == overlay_id or (o["id"] in want and o.get("enabled", True) and (_slot(o) != _slot(ov) or paired(o, ov)))]
     layers = engine.layers_for(chosen)
     return Response(render_to_jpeg(ui._clean_poster(content_id), layers, fields, quality=88), media_type="image/jpeg")
+
+
+class TextSize(BaseModel):
+    layer: str = Field(description="Id of the text layer (border lines get <border id>-<n>)")
+    text: str = Field(examples=["LEAVING SOON"])
+    font_size: float = Field(description="Final size on the 1000x1500 canvas, after shrink-to-fit")
+    tv_px: float = Field(description="About how tall that is, in pixels, on a 1080p TV home-screen row")
+    readable: bool = Field(description=f"At least {TV_MIN_FONT} units: readable from across a room")
+
+
+class Readability(BaseModel):
+    readable: bool = Field(description="Every line of text is big enough")
+    min_font_size: float = Field(TV_MIN_FONT, description="The size each line should reach")
+    tv_card_px: int = Field(TV_CARD_PX, description="Poster width assumed for a TV row, on a 1080p screen")
+    texts: list[TextSize]
+
+
+@overlays.get("/{overlay_id}/readability", response_model=Readability, summary="Check an overlay's text is big enough to read on a TV")
+def overlay_readability(overlay_id: str, content_id: str = Query("sample:series", description="A Silo title id, or sample:series / sample:movie")):
+    """Posters on a TV are small and far away. This lists each line of text the overlay draws, with its final size,
+    and flags lines too small to read from across a room. Uses that title's real data when it's a Silo title (text
+    that fills from a field can come out longer, and shrink to fit), and sample values otherwise."""
+    cfg = store.load_config()
+    _, ov = _find_overlay(cfg, overlay_id)
+    fields = dict(SAMPLES)
+    if not content_id.startswith("sample:"):
+        ui._plan()
+        row = ui.cached_row(content_id)
+        if row:
+            fields = row["fields"]
+    texts = readability(engine.layers_for([ov]), fields)
+    return Readability(readable=all(t["readable"] for t in texts), texts=[TextSize(**t) for t in texts])
 
 
 # ------------------------------------------------------------------ Library

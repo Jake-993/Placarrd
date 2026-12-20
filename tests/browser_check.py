@@ -169,6 +169,21 @@ async def main():
         expect(bool(src) and src.startswith("blob:"), "final render loads")
         await pg.click("#modeSeg button[data-mode=edit]")
 
+        print("tv preview")
+        expect(not await pg.is_visible("#tvStrip"), "TV preview starts off")
+        await pg.check("#tvChk"); await pg.wait_for_timeout(500)
+        expect(await pg.locator("#tvRow .tv-card").count() == 5 and await pg.locator("#tvFocus svg text").count() > 0,
+               "TV row shows the overlay among other posters")
+        note = await pg.inner_text("#tvNote")
+        expect("Readable" in note, f"default overlay text is readable on a TV: {note[:120]}")
+        was = await pg.evaluate("() => { const t = cur().layers.find(l => l.type === 'text'); const was = [t.font_size, t.fit]; t.font_size = 30; t.fit = false; drawAll(); return was; }")
+        expect("Too small" in await pg.inner_text("#tvNote") and await pg.locator("#tvDot.on").count() == 1, "small text is flagged")
+        await pg.click("#tvNote .linkish"); await pg.wait_for_timeout(200)
+        expect((await sel_layer() or {}).get("font_size") == 30, "clicking the warning selects that layer")
+        await pg.evaluate("([size, fit]) => { const t = cur().layers.find(l => l.type === 'text'); t.font_size = size; t.fit = fit; drawAll(); }", was)
+        await pg.uncheck("#tvChk")
+        expect(not await pg.is_visible("#tvStrip"), "TV preview turns off")
+
         print("library")
         await pg.click(".tabs button[data-view=library]"); await pg.wait_for_timeout(1500)
         rows = await pg.locator("#libTable tbody tr").count()

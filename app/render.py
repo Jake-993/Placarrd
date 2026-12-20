@@ -513,3 +513,39 @@ def render_to_jpeg(poster_bytes: bytes, layers: list[dict], vars: dict, quality:
     buf = io.BytesIO()
     out.save(buf, "JPEG", quality=quality, optimize=False, comment=MARKER, exif=exif)
     return buf.getvalue()
+
+
+# --------------------------------------------------------------------------
+# TV readability
+# --------------------------------------------------------------------------
+# On a TV home screen a poster sits in a row of six or seven, about 240 px wide on a 1080p screen, and is
+# seen from across the room. Text under ~50 units (on the 1000-wide canvas) is then under ~12 px: too small to
+# read from the sofa. The designer's TV preview mirrors this in app.js (tvReadability).
+TV_CARD_PX = 240
+TV_MIN_FONT = 50
+
+
+def readability(layers: list, vars: dict) -> list[dict]:
+    """One entry per line of text the overlay draws, with its final size (after shrink-to-fit and the
+    frame's own scaling) and whether it's big enough to read on a TV."""
+    layers = [l for l in layers if isinstance(l, dict)]
+    texts = []
+    border = merge_borders(layers)
+    if border:
+        bid = [l for l in layers if l.get("type") == "border" and l.get("visible", True)][-1].get("id") or "border"
+        texts += [{**t, "id": f"{bid}-{i}"} for i, t in enumerate(border_layout(border, vars)["texts"])]
+    texts += [l for l in layers if l.get("type") == "text" and l.get("visible", True)]
+    out = []
+    for raw in texts:
+        l = clean_layer(raw)
+        if l["w"] <= 0 or l["h"] <= 0:
+            continue
+        text = (l.get("text", "") if l.get("prefilled") else fill_template(l.get("text", ""), vars)).translate(_CONTROL)
+        if l.get("uppercase", True):
+            text = text.upper()
+        if not text.strip():
+            continue
+        size = fitted_size(l, text)
+        out.append({"layer": str(l.get("id") or ""), "text": text.strip(), "font_size": round(size, 1),
+                    "tv_px": round(size * TV_CARD_PX / CANVAS_W, 1), "readable": size >= TV_MIN_FONT})
+    return out
