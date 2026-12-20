@@ -10,9 +10,9 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import render  # noqa: E402
-from app.designs import default_overlays  # noqa: E402
+from app.designs import default_overlays, seasonal_overlays  # noqa: E402
 from app.sources import TYPES  # noqa: E402
-from app.templating import check, choose, fill, matches  # noqa: E402
+from app.templating import check, choose, easter, fill, in_season, matches, normalise_active  # noqa: E402
 
 TODAY = date(2026, 12, 18)  # a Friday
 
@@ -119,12 +119,79 @@ def test_default_overlays_are_valid():
     ids = [o["id"] for o in ovs]
     assert len(ids) == len(set(ids))
     for o in ovs:
-        assert o["conditions"], o["name"]
+        assert o["conditions"] or o.get("active"), o["name"]
+        assert normalise_active(o.get("active")) == o.get("active"), o["name"]
         for c in o["conditions"]:
             assert c["field"] in TYPES, (o["name"], c["field"])
         for l in o["layers"]:
             for tok in __import__("re").findall(r"\{([a-z0-9_.]+)", l.get("text", "")):
                 assert tok in TYPES, (o["name"], tok)
+
+
+@pytest.mark.parametrize("year,sunday", [(2019, date(2019, 4, 21)), (2024, date(2024, 3, 31)), (2025, date(2025, 4, 20)),
+                                         (2026, date(2026, 4, 5)), (2027, date(2027, 3, 28)), (2038, date(2038, 4, 25))])
+def test_easter(year, sunday):
+    assert easter(year) == sunday
+
+
+@pytest.mark.parametrize("w,today,ok", [
+    ({"from": "12-01", "to": "12-31"}, date(2026, 12, 1), True),
+    ({"from": "12-01", "to": "12-31"}, date(2026, 12, 31), True),
+    ({"from": "12-01", "to": "12-31"}, date(2026, 11, 30), False),
+    ({"from": "12-26", "to": "01-02"}, date(2026, 12, 30), True),  # wraps the new year
+    ({"from": "12-26", "to": "01-02"}, date(2027, 1, 2), True),
+    ({"from": "12-26", "to": "01-02"}, date(2027, 1, 3), False),
+    ({"from": "12-26", "to": "01-02"}, date(2026, 7, 1), False),
+    ({"from": "02-29", "to": "02-29"}, date(2028, 2, 29), True),
+    ({"from": "easter-2", "to": "easter+1"}, date(2026, 4, 3), True),  # Good Friday 2026
+    ({"from": "easter-2", "to": "easter+1"}, date(2026, 4, 6), True),  # Easter Monday
+    ({"from": "easter-2", "to": "easter+1"}, date(2026, 4, 7), False),
+    ({"from": "easter-2", "to": "easter+1"}, date(2027, 3, 26), True),  # moves with the year
+    (None, date(2026, 7, 1), True),
+    ({"from": "13-01", "to": "12-01"}, date(2026, 7, 1), False),  # unreadable: never on
+])
+def test_in_season(w, today, ok):
+    assert in_season(w, today) is ok
+
+
+def test_normalise_active():
+    assert normalise_active({"from": "1-5", "to": " Easter + 1 "}) == {"from": "01-05", "to": "easter+1"}
+    assert normalise_active({"from": "easter-0", "to": "easter"}) == {"from": "easter", "to": "easter"}
+    assert normalise_active(None) is None and normalise_active({}) is None
+    for bad in ({"from": "02-30", "to": "03-01"}, {"from": "12-01"}, {"from": "dec 1", "to": "12-31"}, "12-01", {"from": "easter+99", "to": "12-31"}):
+        with pytest.raises(ValueError):
+            normalise_active(bad)
+
+
+def test_active_dates_with_rules():
+    ov = {"applies": "both", "match": "all", "active": {"from": "12-01", "to": "12-31"}, "enabled": True, "slot": "Corner",
+          "conditions": [{"field": "a", "op": "exists"}]}
+    dec, jun = date(2026, 12, 20), date(2026, 6, 1)
+    assert matches(ov, {"a": 1}, "movie", dec)
+    assert not matches(ov, {}, "movie", dec)  # rules still apply in season
+    assert not matches(ov, {"a": 1}, "movie", jun)
+    bare = {**ov, "conditions": []}
+    assert matches(bare, {}, "series", dec)  # dates alone: every title
+    assert not matches(bare, {}, "series", jun)
+    assert not matches({**bare, "applies": "movie"}, {}, "series", dec)
+    later = {**ov, "name": "later", "active": None}
+    assert [o.get("name") for o in choose([{**bare, "name": "xmas"}, later], {"a": 1}, "movie", dec)] == ["xmas"]
+    assert [o.get("name") for o in choose([{**bare, "name": "xmas"}, later], {"a": 1}, "movie", jun)] == ["later"]
+
+
+def test_seasonal_pack():
+    pack = seasonal_overlays()
+    assert {o["name"] for o in pack} >= {"Christmas", "New Year", "Easter", "Halloween"}
+    assert all(o["active"] and not o["enabled"] and o["slot"] == "Corner" for o in pack)
+    names = [o["name"] for o in default_overlays()]
+    assert names.index("Christmas") > names.index("Season finale")  # the finale ribbons still win the corner
+    on = [{**o, "enabled": True} for o in pack]
+    pick = lambda d, f=None: [o["name"] for o in choose(on, f or {}, "movie", d)]
+    assert pick(date(2026, 12, 20)) == ["Christmas"]
+    assert pick(date(2026, 12, 31)) == ["New Year"]
+    assert pick(date(2026, 10, 10)) == [] and pick(date(2026, 10, 10), {"radarr.genres": ["Horror"]}) == ["Halloween"]
+    assert pick(date(2027, 3, 28)) == ["Easter"]
+    assert pick(date(2026, 6, 1)) == []
 
 
 # ------------------------------------------------------------------ render

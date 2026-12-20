@@ -70,13 +70,56 @@ def plate(text: str, fill: str, color: str, y: int = 520, w: int = 620) -> list[
     return _label("Plate", text, fill, color, {"x": 30, "y": y, "w": w, "h": 130}, 14, 96, 700, 20, 30)
 
 
+def festive_ribbon(text: str, fill: str, trim: str, color: str) -> list[dict]:
+    """A corner ribbon with a thin trim line inset along both edges, for the seasonal pack."""
+    geo = {"x": 280, "y": 175, "w": 920, "h": 170, "rotation": 45}
+    return [
+        {"id": _id(), "name": "Ribbon", "type": "rect", **geo, "fill": fill, "radius": 0,
+         "stroke": "#000000", "stroke_width": 0, "opacity": 1, "visible": True},
+        {"id": _id(), "name": "Trim", "type": "rect", "x": 280, "y": 191, "w": 920, "h": 138, "rotation": 45,
+         "fill": fill, "fill_enabled": False, "radius": 0, "stroke": trim, "stroke_width": 9, "opacity": 1, "visible": True},
+        {"id": _id(), "name": "Label", "type": "text", **geo, "text": text, "font": "narrow",
+         "font_weight": 700, "font_size": 100, "letter_spacing": 20, "color": color,
+         "align": "center", "uppercase": True, "fit": True, "padding": 180, "opacity": 1, "visible": True},
+    ]
+
+
 def C(field, op, value="", value2=""):
     return {"field": field, "op": op, "value": value, "value2": value2}
 
 
-def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=None):
-    return {"id": _id(), "name": name, "enabled": enabled, "slot": slot, "applies": applies,
-            "match": match, "conditions": conds, "layers": layers, "sample": sample or {}}
+def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=None, active=None):
+    out = {"id": _id(), "name": name, "enabled": enabled, "slot": slot, "applies": applies,
+           "match": match, "conditions": conds, "layers": layers, "sample": sample or {}}
+    if active:
+        out["active"] = {"from": active[0], "to": active[1]}
+    return out
+
+
+def _genre(*names: str) -> list[dict]:
+    """Any of these genres, from Silo, Radarr or Sonarr (use with match="any")."""
+    want = ",".join(names)
+    return [C("silo.genres", "contains", want), C("radarr.genres", "contains", want), C("sonarr.genres", "contains", want)]
+
+
+def seasonal_overlays(enabled: bool = False) -> list[dict]:
+    """The seasonal pack: corner ribbons that switch themselves on and off with their active dates, every year.
+    They sit in the corner slot after the finale and new-season ribbons, so those still win on the titles they're for.
+    Off until picked, so nobody's posters change on the first of the month without asking."""
+    return [
+        ov("Christmas", "Corner", "both", [], festive_ribbon("Christmas", "#B3202A", "#E8C15A", BONE),
+           enabled=enabled, active=("12-01", "12-27")),
+        ov("New Year", "Corner", "both", [], festive_ribbon("New Year", "#111111", "#E8C15A", "#E8C15A"),
+           enabled=enabled, active=("12-28", "01-02")),
+        ov("Date night", "Corner", "both", _genre("romance"), festive_ribbon("Date night", "#D63A64", "#F7C6D3", BONE),
+           match="any", enabled=enabled, active=("02-07", "02-14"), sample={"silo.genres": ["Romance"]}),
+        ov("Easter", "Corner", "both", [], festive_ribbon("Easter", "#F4D35E", "#7A5CC2", "#3B2A66"),
+           enabled=enabled, active=("easter-2", "easter+1")),
+        ov("School's out", "Corner", "both", _genre("family", "animation"), festive_ribbon("School's out", "#2BA6B5", "#FFD23F", BONE),
+           match="any", enabled=enabled, active=("07-15", "08-31"), sample={"silo.genres": ["Family"]}),
+        ov("Halloween", "Corner", "both", _genre("horror"), festive_ribbon("Halloween", "#EE7A1A", "#111111", INK),
+           match="any", enabled=enabled, active=("10-01", "10-31"), sample={"silo.genres": ["Horror"]}),
+    ]
 
 
 def missing_overlay() -> dict:
@@ -123,6 +166,8 @@ def default_overlays() -> list[dict]:
            [C("sonarr.premiered_ago", "lte", 21), C("sonarr.premiered_season", "eq", 1)], ribbon("New series", TEAL, BONE)),
         ov("New season", "Corner", "series",
            [C("sonarr.premiered_ago", "lte", 21), C("sonarr.premiered_season", "gt", 1)], ribbon("New season", AMBER)),
+        # ---- seasonal pack: same corner, only between their dates ----------------------
+        *seasonal_overlays(),
 
         # ---- top pill ---------------------------------------------------------
         ov("Trending on the server", "Top", "both", [C("tracearr.rank", "lte", 10), C("tracearr.viewers", "gte", 2)],

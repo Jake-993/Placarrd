@@ -167,13 +167,85 @@ def check(cond: dict, fields: dict) -> bool:
     return {"eq": _norm(v) == _norm(target), "ne": _norm(v) != _norm(target)}.get(op, False)
 
 
-def matches(overlay: dict, fields: dict, kind: str) -> bool:
+# ------------------------------------------------------------------ active dates
+# An overlay can be limited to part of the year: {"from": "12-01", "to": "12-31"} (month-day, both days
+# included, every year). A range whose end comes before its start wraps the new year ("12-26" to "01-02").
+# Either end can also be Easter, which moves each year: "easter", "easter-2" (Good Friday), "easter+1".
+DAY_RE = re.compile(r"^\s*(?:(\d{1,2})-(\d{1,2})|easter\s*(?:([+-])\s*(\d{1,2}))?)\s*$", re.I)
+
+
+def easter(year: int) -> date:
+    """Western (Gregorian) Easter Sunday."""
+    a, (b, c) = year % 19, divmod(year, 100)
+    d, e = divmod(b, 4)
+    g = (b - (b + 8) // 25 + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return date(year, month, day + 1)
+
+
+def parse_day(text) -> str | None:
+    """A cleaned-up range end ("12-01", "easter-2"), or None when it isn't one."""
+    m = DAY_RE.match(str(text or ""))
+    if not m:
+        return None
+    if m.group(1):
+        mo, d = int(m.group(1)), int(m.group(2))
+        if not 1 <= mo <= 12 or not 1 <= d <= (29 if mo == 2 else 30 if mo in (4, 6, 9, 11) else 31):
+            return None
+        return f"{mo:02d}-{d:02d}"
+    n = int(m.group(4) or 0)
+    if n > 60:
+        return None
+    return "easter" if not n else f"easter{m.group(3)}{n}"
+
+
+def normalise_active(w) -> dict | None:
+    """{"from", "to"} cleaned up, or None for always on. Raises ValueError for a range that can't be read."""
+    if not w:
+        return None
+    if not isinstance(w, dict):
+        raise ValueError("Active dates need a from and a to")
+    a, b = parse_day(w.get("from")), parse_day(w.get("to"))
+    if not a or not b:
+        raise ValueError("Active dates are month-day, like 12-01, or easter, easter-2, easter+1")
+    return {"from": a, "to": b}
+
+
+def _md(day: str, year: int) -> tuple[int, int]:
+    if day.startswith("easter"):
+        d = easter(year) + timedelta(days=int(day[6:] or 0))
+        return d.month, d.day
+    mo, d = day.split("-")
+    return int(mo), int(d)
+
+
+def in_season(w, today: date | None = None) -> bool:
+    """Whether today falls in an overlay's active dates (always true without any)."""
+    try:
+        w = normalise_active(w)
+    except ValueError:
+        return False
+    if not w:
+        return True
+    today = today or date.today()
+    t, a, b = (today.month, today.day), _md(w["from"], today.year), _md(w["to"], today.year)
+    return a <= t <= b if a <= b else t >= a or t <= b
+
+
+def matches(overlay: dict, fields: dict, kind: str, today: date | None = None) -> bool:
     applies = overlay.get("applies", "both")
     if applies != "both" and applies != kind:
         return False
+    active = overlay.get("active")
+    if active and not in_season(active, today):
+        return False
     conds = [c for c in overlay.get("conditions", []) if c.get("field")]
     if not conds:
-        return False
+        return bool(active)  # dates alone are enough; with neither, a new blank overlay stays off
     results = [check(c, fields) for c in conds]
     return all(results) if overlay.get("match", "all") == "all" else any(results)
 
@@ -183,7 +255,7 @@ def paired(a: dict, b: dict) -> bool:
     return b.get("id") in (a.get("show_with") or []) or a.get("id") in (b.get("show_with") or [])
 
 
-def choose(overlays: list[dict], fields: dict, kind: str) -> list[dict]:
+def choose(overlays: list[dict], fields: dict, kind: str, today: date | None = None) -> list[dict]:
     """One overlay per slot: the first matching one in list order, plus any later
     matches in that slot that are set to show with that first one."""
     taken: dict[str, list[dict]] = {}
@@ -195,7 +267,7 @@ def choose(overlays: list[dict], fields: dict, kind: str) -> list[dict]:
         there = taken.get(slot, [])
         if there and not paired(ov, there[0]):
             continue
-        if matches(ov, fields, kind):
+        if matches(ov, fields, kind, today):
             taken.setdefault(slot, []).append(ov)
             out.append(ov)
     return out

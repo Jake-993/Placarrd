@@ -7,7 +7,7 @@ Everything Placarrd's pages do is also available to other programs through a RES
 | Area | What you can do |
 |---|---|
 | System | `GET /health`, `GET /status` (run state, counts, service health: cheap enough to poll), test connections, field list, rotate the key |
-| Overlays | List, add, change, switch on or off, reorder, delete, preview on any poster, export and import |
+| Overlays | List, add, change, switch on or off, reorder, delete, preview on any poster, export and import. Set active dates (`active: {from, to}`) and add the seasonal pack |
 | Library | List and search titles (by kind, overlay, label, TMDB/TVDB/IMDb id), read every field, get the clean or previewed poster, refresh one title now |
 | Labels | Put a label on a title, with optional text and expiry, by Silo id or TMDB/TVDB/IMDb id |
 | Runs | Start a run or dry run (everything, only Movies or Shows with `kind`, or one overlay with `overlay`), follow its progress, time left and log, restore every original poster |
@@ -25,5 +25,12 @@ curl -X PUT -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
 ```
 
 Give an overlay the rule **Labels set through the API contains requested** and the text `{api.text}` (or `{api.text.requested}`), and the poster is redrawn within seconds. A label can be set before the title is on Silo, and an expired one is dropped by the next run. `{api.expires_in|when}` shows how long it has left.
+
+**Seasonal overlays.** An overlay's `active` field limits it to part of the year: `{"from": "12-01", "to": "12-31"}`, month-day, both days included. A `to` earlier in the year than `from` wraps the new year, and either end can be `easter`, `easter-2` or `easter+1`. Responses add `active_now`, and `GET /overlays?active_now=true` lists the ones in season today. `POST /overlays/presets/seasonal` adds the ready-made seasonal pack (`?names=Christmas,Halloween` for some of it):
+
+```bash
+curl -X PATCH -H "X-Api-Key: $KEY" -H "Content-Type: application/json" \
+  http://placarrd:7272/api/v1/overlays/a1b2c3d4 -d '{"active": {"from": "10-01", "to": "10-31"}}'
+```
 
 Within v1, endpoints and fields are only ever added, never renamed or removed.

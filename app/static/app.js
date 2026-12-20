@@ -148,10 +148,66 @@ function check(c, f) {
   if (a !== null && b !== null) return { lte: a <= b, gte: a >= b, lt: a < b, gt: a > b, eq: a === b, ne: a !== b }[c.op] || false;
   return { eq: norm(v) === norm(t), ne: norm(v) !== norm(t) }[c.op] || false;
 }
-function matches(ov, f, kind) {
+/* ---- active dates: part of the year, mirrors templating.py (in_season) */
+const DAY_RE = /^\s*(?:(\d{1,2})-(\d{1,2})|easter\s*(?:([+-])\s*(\d{1,2}))?)\s*$/i;
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function easter(y) { // Western Easter Sunday as [month, day]
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+  const g = Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3), hh = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - hh - k) % 7, m = Math.floor((a + 11 * hh + 22 * l) / 451);
+  const n = hh + l - 7 * m + 114;
+  return [Math.floor(n / 31), (n % 31) + 1];
+}
+function parseDay(t) {
+  const m = DAY_RE.exec(String(t ?? ""));
+  if (!m) return null;
+  if (m[1]) {
+    const mo = +m[1], d = +m[2], max = mo === 2 ? 29 : [4, 6, 9, 11].includes(mo) ? 30 : 31;
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= max ? `${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  }
+  const n = +(m[4] || 0);
+  return n > 60 ? null : n ? `easter${m[3]}${n}` : "easter";
+}
+function dayMD(day, y) {
+  if (day.startsWith("easter")) {
+    const [mo, d] = easter(y), t = new Date(Date.UTC(y, mo - 1, d + Number(day.slice(6) || 0)));
+    return [t.getUTCMonth() + 1, t.getUTCDate()];
+  }
+  return day.split("-").map(Number);
+}
+/* today in the server's time zone, as [year, month, day] */
+function todayParts() {
+  let tz = (typeof S !== "undefined" && S.cfg && S.cfg.timezone) || undefined;
+  try { new Intl.DateTimeFormat("en-CA", { timeZone: tz }); } catch { tz = undefined; }
+  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()).split("-").map(Number);
+}
+function inSeason(w, today) {
+  if (!w || (typeof w === "object" && !Object.keys(w).length)) return true;
+  if (typeof w !== "object") return false;
+  const a0 = parseDay(w.from), b0 = parseDay(w.to);
+  if (!a0 || !b0) return false;
+  const [y, mo, d] = today || todayParts();
+  const key = ([m, dd]) => m * 100 + dd, t = mo * 100 + d, a = key(dayMD(a0, y)), b = key(dayMD(b0, y));
+  return a <= b ? a <= t && t <= b : t >= a || t <= b;
+}
+const hasActive = (ov) => !!ov.active && (typeof ov.active !== "object" || Object.keys(ov.active).length > 0);
+function dayLabel(day) {
+  const p = parseDay(day);
+  if (!p) return "?";
+  if (p.startsWith("easter")) {
+    const n = Number(p.slice(6) || 0);
+    return { 0: "Easter Sunday", "-2": "Good Friday", "-1": "Holy Saturday", 1: "Easter Monday" }[n]
+      || `${Math.abs(n)} days ${n > 0 ? "after" : "before"} Easter`;
+  }
+  const [mo, d] = p.split("-").map(Number);
+  return `${d} ${MON[mo - 1]}`;
+}
+const activeLabel = (w) => `${dayLabel(w.from)} – ${dayLabel(w.to)}`;
+function matches(ov, f, kind, today) {
   if (ov.applies !== "both" && ov.applies !== kind) return false;
+  if (hasActive(ov) && !inSeason(ov.active, today)) return false;
   const cs = (ov.conditions || []).filter((c) => c.field);
-  if (!cs.length) return false;
+  if (!cs.length) return hasActive(ov); // dates alone are enough; with neither, a new blank overlay stays off
   const r = cs.map((c) => check(c, f));
   return ov.match === "any" ? r.some(Boolean) : r.every(Boolean);
 }
@@ -893,8 +949,13 @@ function syncInspector() {
 /* ---------------------------------------------------------------- overlays */
 const KIND = { movie: "Movies", series: "Shows", both: "Movies & shows" };
 function summary(ov) {
+  const when = hasActive(ov) ? `${activeLabel(ov.active)}${inSeason(ov.active) ? "" : " (not now)"}` : "";
+  const rules = ruleSummary(ov);
+  return when ? (rules ? `${when} · ${rules}` : `${when}: every title`) : rules || "No rules yet — it won't show anywhere";
+}
+function ruleSummary(ov) {
   const cs = (ov.conditions || []).filter((c) => c.field);
-  if (!cs.length) return "No rules yet — it won't show anywhere";
+  if (!cs.length) return "";
   const op = Object.fromEntries(S.meta.ops);
   const one = (c) => {
     const f = fieldMeta(c.field);
@@ -905,7 +966,7 @@ function summary(ov) {
     return `${lower} ${op[c.op] || c.op}${val}`;
   };
   const srcs = [...new Set(cs.map((c) => fieldMeta(c.field)?.source_name).filter(Boolean))].join(" + ");
-  return `${srcs}: ` + cs.map(one).join(ov.match === "any" ? " or " : " and ");
+  return `${srcs}: ` + [...new Set(cs.map(one))].join(ov.match === "any" ? " or " : " and ");
 }
 function drawOverlays() {
   const ol = $("#overlays");
@@ -992,15 +1053,22 @@ async function drawNewMenu() {
   m.append(h("button", { onclick: () => { snapshot(); newOverlayFrom({ conditions: clone(me.conditions || []), match: me.match, applies: me.applies }, "design"); markDirty(); drawAll(); } }, "Its rules, new design"));
   m.append(h("button", { onclick: () => overlayAction("dup") }, "Both (duplicate)"));
   m.append(h("div", { class: "menu-sep" }, "From a starter"));
-  for (const p of presets) m.append(h("button", { onclick: () => addOverlay(p) }, p.name));
+  for (const p of presets.filter((p) => !hasActive(p))) m.append(h("button", { onclick: () => addOverlay(p) }, p.name));
+  const pack = presets.filter(hasActive);
+  if (pack.length) {
+    m.append(h("div", { class: "menu-sep" }, "Seasonal pack"));
+    m.append(h("button", { title: "Adds every seasonal overlay below. Each one only shows between its dates.", onclick: () => addOverlays(pack) }, "Add the whole pack"));
+    for (const p of pack) m.append(h("button", { onclick: () => addOverlay(p) }, p.name, h("span", { class: "menu-dim" }, activeLabel(p.active))));
+  }
 }
-function addOverlay(p) {
+function addOverlay(p) { addOverlays([p]); }
+function addOverlays(ps) {
   snapshot();
-  const ov = JSON.parse(JSON.stringify(p));
-  ov.id = uid(); ov.enabled = true; ov.layers.forEach((l) => (l.id = uid()));
+  const added = ps.map((p) => { const ov = JSON.parse(JSON.stringify(p)); ov.id = uid(); ov.enabled = true; ov.layers.forEach((l) => (l.id = uid())); return ov; });
   const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
-  S.cfg.overlays.splice(i + 1, 0, ov);
-  S.ovId = ov.id; S.sel = null; S.side = "rules";
+  S.cfg.overlays.splice(i + 1, 0, ...added);
+  S.ovId = added[0].id; S.sel = null; S.side = "rules";
+  if (added.length > 1) toast(`Added ${added.length} seasonal overlays. Each shows only between its dates.`);
   markDirty(); drawAll();
 }
 
@@ -1039,6 +1107,7 @@ function drawMatch() {
   if (!ov.enabled) { el.className = "match"; el.textContent = "This overlay is switched off"; return; }
   const got = choose(f, row.kind);
   if (got.includes(ov)) { el.className = "match yes"; el.textContent = "✓ This title gets this overlay"; return; }
+  if (hasActive(ov) && !inSeason(ov.active)) { el.className = "match no"; el.textContent = `Off until its dates: ${activeLabel(ov.active)}`; return; }
   const winner = got.find((o) => (o.slot || "").toLowerCase() === (ov.slot || "").toLowerCase());
   el.className = "match no";
   const anyMatch = (S.library || []).some((r) => matches(ov, r.fields, r.kind));
@@ -1192,12 +1261,55 @@ function drawRules() {
         valIn("value", unit || "value"), c.op === "between" ? valIn("value2", "and") : null)) : osel, src, now));
   });
   const noRules = !ov.conditions.some((c) => c.field);
+  box.append(activeSection(ov));
   box.append(sec("Show it when",
-    noRules ? h("p", { class: "warn" }, "Add at least one condition. An overlay without rules never appears on a poster.") : null,
+    noRules && !hasActive(ov) ? h("p", { class: "warn" }, "Add at least one condition. An overlay without rules never appears on a poster.") : null,
+    noRules && hasActive(ov) ? h("p", { class: "helptext" }, "No rules: every title it applies to gets it between its dates. Add a condition to narrow it down.") : null,
     h("div", { class: "row" }, h("label", {}, "Match"), seg("match", [["all", "All of these"], ["any", "Any of these"]])),
     h("div", { style: "margin-top:10px" }, list),
     h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { snapshot(); ov.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawRules(); } }, "Add a condition"),
     noRules ? null : h("div", { class: "rules-copy" }, copyMenu("Copy all rules to…", "Copy every rule here to another overlay, or start a new overlay with them", (to) => copyRules(ov.conditions, to), "up"))));
+}
+/* "Active dates": part of the year, every year. Each end is a month and day, or a day counted from Easter. */
+function activeSection(ov) {
+  const on = hasActive(ov);
+  const redraw = () => { markDirty(); drawRules(); drawOverlays(); drawCanvas(); drawMatch(); };
+  const toggle = h("div", { class: "seg" }, [[false, "All year"], [true, "Between dates"]].map(([v, t]) => h("button", { class: on === v ? "on" : "",
+    onclick: () => { if (on === v) return; snapshot(); if (v) ov.active = { from: "12-01", to: "12-31" }; else delete ov.active; redraw(); } }, t)));
+  if (!on) return sec("Active dates", h("div", { class: "row" }, h("label", {}, "Shows"), toggle));
+  const end = (key) => {
+    const p = parseDay(ov.active[key]) || "01-01", isE = p.startsWith("easter");
+    const [mo, d] = isE ? [0, Number(p.slice(6) || 0)] : p.split("-").map(Number);
+    const msel = h("select", { "aria-label": key === "from" ? "From month" : "To month" },
+      MON.map((m, i) => h("option", { value: i + 1, selected: !isE && mo === i + 1 }, m)), h("option", { value: 0, selected: isE }, "Easter"));
+    const num = h("input", { type: "number", step: 1, min: isE ? -60 : 1, max: isE ? 60 : 31, value: d, class: "day",
+      "aria-label": isE ? "Days from Easter Sunday" : "Day", title: isE ? "Days from Easter Sunday: -2 is Good Friday, 1 is Easter Monday" : "Day of the month" });
+    num.addEventListener("focus", snapshot);
+    const set = (m, n) => {
+      const v = m ? `${String(m).padStart(2, "0")}-${String(Math.min(Math.max(1, n || 1), m === 2 ? 29 : [4, 6, 9, 11].includes(m) ? 30 : 31)).padStart(2, "0")}`
+        : `easter${n > 0 ? "+" + Math.min(n, 60) : n < 0 ? "-" + Math.min(-n, 60) : ""}`;
+      ov.active = { ...ov.active, [key]: v };
+    };
+    msel.onchange = () => { snapshot(); const m = Number(msel.value); set(m, m ? (isE ? 1 : d) : 0); redraw(); };
+    num.addEventListener("change", () => { set(isE ? 0 : mo, Math.trunc(Number(num.value) || 0)); redraw(); });
+    return h("div", { class: "active-end" }, msel, num, isE ? h("span", { class: "helptext" }, "days") : null);
+  };
+  const now = inSeason(ov.active);
+  const wraps = (() => { const a = parseDay(ov.active.from), b = parseDay(ov.active.to); if (!a || !b) return false;
+    const y = todayParts()[0], k = ([m, dd]) => m * 100 + dd; return k(dayMD(a, y)) > k(dayMD(b, y)); })();
+  return sec("Active dates",
+    h("div", { class: "row" }, h("label", {}, "Shows"), toggle),
+    h("div", { class: "row" }, h("label", {}, "From"), end("from")),
+    h("div", { class: "row" }, h("label", {}, "To"), end("to")),
+    h("p", { class: "helptext", style: "padding-left:70px;margin-top:4px" },
+      `Every year, both days included${wraps ? ", running over New Year" : ""}. ` + easterNote(ov.active) + (now ? "On now." : "Off now: it switches on by itself when the dates come round.")));
+}
+/* Easter moves, so say which days it means this year */
+function easterNote(w) {
+  const ends = [parseDay(w.from), parseDay(w.to)];
+  if (!ends.some((e) => e && e.startsWith("easter"))) return "";
+  const y = todayParts()[0], fmt = (e) => { const [m, d] = dayMD(e, y); return `${d} ${MON[m - 1]}`; };
+  return `In ${y}: ${fmt(ends[0])} to ${fmt(ends[1])}. `;
 }
 function setSide(side) {
   S.side = side;
@@ -1999,7 +2111,7 @@ function wizTemplates(body) {
     const card = h("button", { class: "wiz-tcard" + (on ? " on" : "") + (n.ok ? "" : " off"), disabled: !n.ok,
       title: n.ok ? "" : `Needs ${n.missing.join(n.any ? " or " : " and ")}`,
       onclick: () => { W.chosen.has(o.id) ? W.chosen.delete(o.id) : W.chosen.add(o.id); card.classList.toggle("on", W.chosen.has(o.id)); count(); } },
-      zoomable(miniPoster(o), o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Movies", series: "Shows", both: "Movies & shows" }[o.applies]} · ${o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
+      zoomable(miniPoster(o), o), h("b", {}, o.name), h("span", {}, n.ok ? `${{ movie: "Movies", series: "Shows", both: "Movies & shows" }[o.applies]} · ${hasActive(o) ? activeLabel(o.active) : o.slot}` : `Needs ${n.missing.join(n.any ? " or " : " and ")}`));
     return card;
   }));
   const note = h("p", { class: "wiz-dim" });

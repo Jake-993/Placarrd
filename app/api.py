@@ -28,13 +28,13 @@ from typing import Any, Literal, Optional, Union
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.responses import Response
 from fastapi.security import APIKeyHeader, APIKeyQuery, HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import __version__, engine, labels, live, placeholders, store, updates, version, webhooks
-from .designs import default_overlays
+from .designs import default_overlays, seasonal_overlays
 from .render import render_to_jpeg
-from .sources import SAMPLES, SOURCES
-from .templating import paired
+from .sources import SAMPLES, SOURCES, Clock
+from .templating import in_season, paired
 
 API_VERSION = "1"
 
@@ -303,6 +303,19 @@ class Condition(BaseModel):
     value2: Any = Field(None, description="Upper bound for between")
 
 
+class Active(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"from": "12-01", "to": "12-31"}, {"from": "12-26", "to": "01-02"},
+                                                              {"from": "easter-2", "to": "easter+1"}]})
+    from_: str = Field(alias="from", description="First day it shows, every year: MM-DD, or easter / easter-N / easter+N "
+                                                 "(Easter Sunday moves each year, so it's worked out for the current year)")
+    to: str = Field(description="Last day it shows, included. Earlier in the year than from wraps the new year "
+                                "(12-26 to 01-02 runs from Boxing Day into January).")
+
+
+ACTIVE_DOC = ("Only shows between these dates each year, in the server's time zone, on top of the rules. "
+              "With dates and no rules it goes on every title it applies to while they last. Leave out or null for all year.")
+
+
 class Overlay(BaseModel):
     model_config = ConfigDict(extra="allow", json_schema_extra={"examples": [{
         "id": "a1b2c3d4", "name": "Requested", "enabled": True, "slot": "Top", "applies": "both", "match": "all",
@@ -320,6 +333,15 @@ class Overlay(BaseModel):
                                            "A layer of type border frames a smaller poster: fill, thickness, radius, and top/bottom text boxes "
                                            "{text (new lines with \\n), font, align, uppercase, letter_spacing, line_gap, padding, lines: [{color, size}] per line}.")
     sample: dict = {}
+    active: Optional[Active] = Field(None, description=ACTIVE_DOC)
+    active_now: Optional[bool] = Field(None, description="Read only: whether today is inside its active dates (true when it has none)")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _now(cls, v):
+        if isinstance(v, dict):
+            v = {**v, "active_now": in_season(v.get("active"), Clock(store.load_config()["timezone"]).today)}
+        return v
 
 
 class OverlayIn(BaseModel):
@@ -334,6 +356,7 @@ class OverlayIn(BaseModel):
     conditions: list[Condition] = []
     layers: list[dict] = []
     sample: dict = {}
+    active: Optional[Active] = Field(None, description=ACTIVE_DOC)
 
 
 class OverlayPatch(BaseModel):
@@ -347,6 +370,7 @@ class OverlayPatch(BaseModel):
     conditions: Optional[list[Condition]] = None
     layers: Optional[list[dict]] = None
     sample: Optional[dict] = None
+    active: Optional[Active] = Field(None, description=ACTIVE_DOC + " Send null to make it all year again.")
 
 
 class Order(BaseModel):
@@ -372,14 +396,40 @@ def _find_overlay(cfg: dict, oid: str) -> tuple[int, dict]:
 
 
 @overlays.get("", response_model=list[Overlay], summary="List overlays, top first")
-def list_overlays(enabled: Optional[bool] = Query(None, description="Only enabled (true) or disabled (false) ones")):
-    return [o for o in store.load_config()["overlays"] if enabled is None or bool(o.get("enabled", True)) == enabled]
+def list_overlays(enabled: Optional[bool] = Query(None, description="Only enabled (true) or disabled (false) ones"),
+                  active_now: Optional[bool] = Query(None, description="Only ones inside their active dates today (true), or outside them (false). "
+                                                                       "Overlays without dates count as inside.")):
+    cfg = store.load_config()
+    today = Clock(cfg["timezone"]).today
+    return [o for o in cfg["overlays"] if (enabled is None or bool(o.get("enabled", True)) == enabled)
+            and (active_now is None or in_season(o.get("active"), today) == active_now)]
 
 
 @overlays.get("/presets", response_model=list[Overlay], summary="The starter overlays")
-def overlay_presets():
-    """The built-in starter designs. POST one to /overlays to add it."""
-    return default_overlays()
+def overlay_presets(seasonal: Optional[bool] = Query(None, description="Only the seasonal pack (true), or only the year-round starters (false)")):
+    """The built-in starter designs. POST one to /overlays to add it. The seasonal pack (Christmas, New Year, Easter,
+    Halloween and more) comes switched off, each with its own active dates: POST /overlays/presets/seasonal adds them all."""
+    return [o for o in default_overlays() if seasonal is None or bool(o.get("active")) == seasonal]
+
+
+@overlays.post("/presets/seasonal", response_model=list[Overlay], status_code=201, summary="Add the seasonal pack",
+               responses={400: {"model": Error}})
+def add_seasonal_pack(enabled: bool = Query(True, description="Add them switched on. Each still only shows between its own dates."),
+                      names: str = Query("", description="Comma-separated preset names to add, such as `Christmas,Halloween`. Empty: the whole pack"),
+                      skip_existing: bool = Query(True, description="Leave out any whose name an overlay already has")):
+    """Adds the seasonal overlays to the bottom of the list, with new ids. They share the Corner slot, so the finale and
+    new-season ribbons above them still win on the titles they're for. Returns the overlays added."""
+    cfg = store.load_config()
+    want = {n.strip().lower() for n in names.split(",") if n.strip()}
+    pack = seasonal_overlays(enabled)
+    unknown = want - {o["name"].lower() for o in pack}
+    if unknown:
+        raise HTTPException(400, f"No seasonal preset called {sorted(unknown)[0]}. Try: {', '.join(o['name'] for o in pack)}")
+    have = {str(o.get("name", "")).strip().lower() for o in cfg["overlays"]}
+    add = [o for o in pack if (not want or o["name"].lower() in want) and not (skip_existing and o["name"].lower() in have)]
+    if add:
+        _save_overlays(cfg, cfg["overlays"] + add)
+    return add
 
 
 @overlays.get("/export", summary="Export overlays as a file",
@@ -407,7 +457,7 @@ async def import_overlays(request: Request,
                responses={409: {"model": Error}, 400: {"model": Error}})
 def create_overlay(body: OverlayIn, position: Literal["top", "bottom"] = Query("bottom", description="Where it goes in the list")):
     cfg = store.load_config()
-    ov = body.model_dump(exclude_none=True)
+    ov = body.model_dump(exclude_none=True, by_alias=True)
     ov["id"] = ov.get("id") or uuid.uuid4().hex[:8]
     if not ID_RE.match(ov["id"]):
         raise HTTPException(400, "Ids are letters, numbers, - and _ only")
@@ -485,7 +535,7 @@ def get_overlay(overlay_id: str):
 def replace_overlay(overlay_id: str, body: OverlayIn):
     cfg = store.load_config()
     i, _ = _find_overlay(cfg, overlay_id)
-    cfg["overlays"][i] = {**body.model_dump(exclude_none=True), "id": overlay_id}
+    cfg["overlays"][i] = {**body.model_dump(exclude_none=True, by_alias=True), "id": overlay_id}
     return _save_overlays(cfg, cfg["overlays"])[i]
 
 
@@ -495,7 +545,7 @@ def patch_overlay(overlay_id: str, body: OverlayPatch):
     """Send only what changes, for example `{"enabled": false}` to switch one off."""
     cfg = store.load_config()
     i, ov = _find_overlay(cfg, overlay_id)
-    cfg["overlays"][i] = {**ov, **body.model_dump(exclude_unset=True), "id": overlay_id}
+    cfg["overlays"][i] = {**ov, **body.model_dump(exclude_unset=True, by_alias=True), "id": overlay_id}
     return _save_overlays(cfg, cfg["overlays"])[i]
 
 

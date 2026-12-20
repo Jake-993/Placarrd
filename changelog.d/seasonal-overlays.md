@@ -1,0 +1,3 @@
+### Added
+- Active dates: limit any overlay to part of the year, every year, such as 1 to 31 December. Ranges can run over New Year, and either end can be a day counted from Easter, which moves each year. Dates work alongside the rules, and an overlay with dates and no rules goes on every title. It's under Active dates in an overlay's rules, and `active` in the API.
+- Seasonal pack: ready-made corner ribbons for Christmas, New Year, Date night (romance, around Valentine's Day), Easter, School's out (family and animation, in the summer holidays) and Halloween (horror). Add them from New → Seasonal pack, the setup templates, or `POST /api/v1/overlays/presets/seasonal`.

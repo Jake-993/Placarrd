@@ -14,7 +14,7 @@ from PIL import Image
 from . import collections, labels, languages, placeholders, quality, store
 from .clients import ApiError, Silo  # noqa: F401 (ApiError: for callers and tests)
 from .render import fill_template, has_marker, render_to_jpeg
-from .sources import gather
+from .sources import Clock, gather
 from .templating import choose
 
 log = logging.getLogger("placarrd")
@@ -179,7 +179,7 @@ def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
         fields.update(got)
     if fields.get("placeholder.active"):
         fields.pop("silo.added_ago", None)  # a placeholder isn't really new on Silo
-    chosen = choose(cfg["overlays"], fields, kind)
+    chosen = choose(cfg["overlays"], fields, kind, clock.today)
     return {"content_id": it["content_id"], "kind": kind, "title": it.get("title"), "year": it.get("year"), "ids": ids,
             "poster_url": it.get("poster_url"), "fields": fields, "sources": matched,
             "library_ids": [str(x) for x in it.get("library_ids") or []],
@@ -189,6 +189,7 @@ def build_row(kind: str, it: dict, indexes: dict, clock, cfg: dict) -> dict:
 def relabel(rows: list[dict], cfg: dict) -> list[dict]:
     """Bring cached rows up to date with labels set since they were read (no network needed)."""
     stamp = labels.stamp()
+    today = Clock(cfg["timezone"]).today
     for row in rows:
         if row.get("_labels") == stamp:
             continue
@@ -196,7 +197,7 @@ def relabel(rows: list[dict], cfg: dict) -> list[dict]:
         f.update(labels.fields(str(row["content_id"]), row["kind"], row.get("ids") or {}))
         row["fields"] = f
         row["sources"] = [s for s in row["sources"] if s != "api"] + (["api"] if "api.labels" in f else [])
-        row["overlays"] = [o["id"] for o in choose(cfg["overlays"], f, row["kind"])]
+        row["overlays"] = [o["id"] for o in choose(cfg["overlays"], f, row["kind"], today)]
         row["_labels"] = stamp
     return rows
 
@@ -245,7 +246,6 @@ def fetch_inputs(cfg: dict) -> tuple[list, dict, dict]:
 
 def build_rows(cfg: dict, items: list, indexes: dict) -> list[dict]:
     """The overlays every title gets today, from already-fetched data (no network)."""
-    from .sources import Clock
     clock = Clock(cfg["timezone"])
     return [build_row(kind, it, indexes, clock, cfg) for kind, it in items]
 
