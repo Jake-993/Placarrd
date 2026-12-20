@@ -396,3 +396,26 @@ def test_overlay_preview_with_others(env, monkeypatch):
     assert len(drawn[-1]) == n_req  # switched off: never drawn
     c.get("/api/v1/overlays/base/preview?content_id=sample:movie&with=auto")
     assert len(drawn[-1]) == n_base
+
+
+def test_overlay_readability(env):
+    _, c = env
+    big = {"id": "t1", "type": "text", "text": "LEAVING SOON", "x": 50, "y": 50, "w": 900, "h": 120, "font_size": 100, "font": "narrow"}
+    tiny = {"id": "t2", "type": "text", "text": "4K", "x": 50, "y": 300, "w": 300, "h": 60, "font_size": 40}
+    squeezed = {"id": "t3", "type": "text", "text": "A VERY LONG LABEL THAT HAS TO SHRINK", "x": 50, "y": 500, "w": 300, "h": 120, "font_size": 100}
+    blank = {"id": "t4", "type": "text", "text": "  ", "x": 50, "y": 700, "w": 300, "h": 120, "font_size": 100}
+    c.post("/api/v1/overlays", json={"id": "rd", "name": "Readable", "layers": [big, tiny, squeezed, blank]})
+    r = c.get("/api/v1/overlays/rd/readability")
+    assert r.status_code == 200
+    got = r.json()
+    by = {t["layer"]: t for t in got["texts"]}
+    assert set(by) == {"t1", "t2", "t3"}  # blank text draws nothing
+    assert by["t1"]["readable"] and by["t1"]["font_size"] == 100 and by["t1"]["tv_px"] == 24
+    assert not by["t2"]["readable"]
+    assert not by["t3"]["readable"] and by["t3"]["font_size"] < 40  # shrink-to-fit counts
+    assert got["readable"] is False and got["min_font_size"] == 50
+    border = {"id": "b", "type": "border", "thickness": 30, "top": {"text": "NEW EPISODE", "font_size": 100}}
+    c.post("/api/v1/overlays", json={"id": "rb", "name": "Framed", "layers": [border]})
+    got = c.get("/api/v1/overlays/rb/readability").json()
+    assert got["readable"] and got["texts"][0]["text"] == "NEW EPISODE" and got["texts"][0]["layer"] == "b-0"
+    assert c.get("/api/v1/overlays/nope/readability").status_code == 404

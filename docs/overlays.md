@@ -22,6 +22,8 @@ Formatters: `when`, `date`, `date_long`, `month`, `weekday`, `plural:one:many`, 
 
 The designer previews your real library titles using their real data. It tells you whether a title matches the overlay (or which higher overlay beats it), and it draws the overlay together with the ones ticked under **Shows with**, so you can line them up. With **Auto-switch poster** on, picking an overlay in the list jumps the preview to a title that gets it; switch it off to keep the current poster while you go through your overlays. **Final render** shows the exact image that will be uploaded.
 
+**TV preview** shows the poster the size it looks on a TV home screen seen from the sofa, in a row between other posters, and checks every line of text is big enough to read there. Text under 50 (on the 1000 x 1500 canvas, after shrink-to-fit) is too small: about 12 px on a 1080p TV row. Headlines read best around 100. When something is too small the toggle shows a dot, even with the preview off; click the text in the warning to select its layer.
+
 To reuse parts of one overlay, use **Copy to** on a layer (or on all of them) or on a rule. It adds a copy to another overlay with the same size, style and position, or starts a new overlay with it. The **New** menu can also start an overlay from the current one's design only, its rules only, or both.
 
 18 starter overlays are included. Some are switched off by default. Change them, delete them or add your own.

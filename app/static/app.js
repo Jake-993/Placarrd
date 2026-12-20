@@ -46,6 +46,7 @@ const S = {
   cfg: null, meta: null, ovId: null, sel: null,
   source: "sample:series", mode: "edit", side: "rules", view: "designer", setSec: null,
   undo: [], dirty: false, library: null, libErrors: {}, libSel: null, override: {},
+  tv: (() => { try { return localStorage.getItem("placarrd.tvPreview") === "1"; } catch { return false; } })(),
   autoSwitch: (() => { try { return localStorage.getItem("placarrd.autoSwitch") !== "0"; } catch { return true; } })(),
 };
 const cur = () => S.cfg.overlays.find((o) => o.id === S.ovId) || S.cfg.overlays[0];
@@ -417,7 +418,72 @@ function drawCanvas() {
   $("#svg").innerHTML = `<defs>${parts.map((p) => p.defs).join("")}</defs>${parts.map((p) => p.g).join("")}`;
   drawUI();
   drawMatch();
+  drawTV();
   if (S.mode === "exact") queueExact();
+}
+
+/* ------------------------------------------------------------ TV preview
+   A poster on a TV home screen sits in a row of six or seven, about 240 px wide on a 1080p screen, seen from
+   across the room. From a desk that looks about as big as a 120 px card here. Text under ~50 canvas units
+   (~12 px on the TV) is too small to read there; mirrors readability() in render.py. */
+const TV_MIN_FONT = 50, TV_CARD_PX = 240;
+function tvReadability() {
+  const v = previewFields();
+  const ls = cur().layers || [];
+  const texts = [];
+  const b = mergeBorders(ls);
+  if (b) texts.push(...borderLayout(b, v).texts.map((t) => ({ ...t, pick: b.id })));
+  texts.push(...ls.filter((l) => l.type === "text" && l.visible !== false));
+  return texts.map((raw) => {
+    const l = safeLayer(raw);
+    if (l.w <= 0 || l.h <= 0) return null;
+    const t = textLayout(l, v);
+    if (!t.text.trim()) return null;
+    return { id: raw.pick || raw.id, text: t.text.trim(), size: t.size, ok: t.size >= TV_MIN_FONT };
+  }).filter(Boolean);
+}
+function tvNeighbours() {
+  const lib = (S.library || []).filter((r) => r.content_id !== S.source);
+  const ids = lib.length ? lib.slice(0, 6).map((r) => r.content_id) : ["sample:movie", "sample:series"].filter((x) => x !== S.source);
+  return Array.from({ length: 4 }, (_, i) => ids[i % ids.length]);
+}
+let tvNbKey = "";
+function drawTV() {
+  const small = tvReadability().filter((t) => !t.ok);
+  const dot = $("#tvDot");
+  dot.classList.toggle("on", small.length > 0);
+  $("#tvToggle").title = small.length ? `Some text is too small to read on a TV: ${small.map((t) => t.text).join(", ")}`
+    : "See the poster at the size it shows on a TV across the room, and check its text is readable there";
+  $("#tvStrip").hidden = !S.tv;
+  if (!S.tv) return;
+  const row = $("#tvRow");
+  const nb = tvNeighbours();
+  if (tvNbKey !== nb.join("|") + S.source || !row.children.length) {
+    tvNbKey = nb.join("|") + S.source;
+    const card = (id) => h("div", { class: "tv-card" }, h("img", { alt: "", loading: "lazy", src: `/api/poster/${encodeURIComponent(id)}?w=300` }));
+    const focus = h("div", { class: "tv-card focus", id: "tvFocus" });
+    row.replaceChildren(card(nb[0]), card(nb[1]), focus, card(nb[2]), card(nb[3]));
+  }
+  const focus = $("#tvFocus");
+  if (S.mode === "exact" && $("#exactImg").getAttribute("src")) {
+    focus.replaceChildren(h("img", { alt: "", src: $("#exactImg").src }));
+  } else {
+    // the same drawing as the big canvas, with its gradient and clip ids renamed so the two don't share them
+    const svg = $("#svg").innerHTML.replace(/\bid="/g, 'id="tv-').replace(/url\(#/g, "url(#tv-").replace(/ data-id="[^"]*"/g, "");
+    focus.innerHTML = `<img alt="" src="${esc($("#posterImg").getAttribute("src") || "")}"><svg viewBox="0 0 1000 1500" preserveAspectRatio="none">${svg}</svg>`;
+  }
+  const note = $("#tvNote");
+  const px = (n) => Math.round((n * TV_CARD_PX) / 1000);
+  if (!small.length) {
+    note.className = "tv-note ok";
+    note.replaceChildren(h("b", {}, "Readable on a TV."), h("span", {}, tvReadability().length ? " All text is big enough to read from across the room." : " This overlay has no text to check."));
+    return;
+  }
+  note.className = "tv-note warn";
+  note.replaceChildren(h("b", {}, "Too small to read on a TV:"),
+    h("ul", {}, small.map((t) => h("li", {}, h("button", { type: "button", class: "linkish", title: "Select this layer",
+      onclick: () => { S.sel = t.id; setSide("design"); drawAll(); } }, t.text), ` ${Math.round(t.size)} (about ${px(t.size)} px on the TV)`))),
+    h("span", {}, `Aim for ${TV_MIN_FONT} or more; headlines read best around 100. Shorten the text or widen its box if it's shrinking to fit.`));
 }
 
 let guides = [];
@@ -2550,6 +2616,13 @@ async function init() {
     S.autoSwitch = e.target.checked;
     try { localStorage.setItem("placarrd.autoSwitch", S.autoSwitch ? "1" : "0"); } catch {}
   };
+  $("#tvChk").checked = S.tv;
+  $("#tvChk").onchange = (e) => {
+    S.tv = e.target.checked;
+    try { localStorage.setItem("placarrd.tvPreview", S.tv ? "1" : "0"); } catch {}
+    drawTV();
+  };
+  $("#exactImg").addEventListener("load", () => { if (S.tv && S.mode === "exact") drawTV(); });
   $("#poster").addEventListener("pointerdown", onPointerDown);
   $("#svg").addEventListener("pointermove", (e) => { const p = toCanvas(e); $("#cursorPos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`; });
   $$("#modeSeg button").forEach((b) => (b.onclick = () => {
@@ -2557,6 +2630,7 @@ async function init() {
     $$("#modeSeg button").forEach((x) => x.classList.toggle("on", x === b));
     $("#poster").classList.toggle("exact-mode", S.mode === "exact");
     if (S.mode === "exact") queueExact();
+    drawTV();
   }));
   $$("#shareMenu button").forEach((b) => (b.onclick = () => share(b.dataset.share)));
   for (const [b, m] of [["#addBtn", "#addMenu"], ["#copyBtn", "#copyMenu"], ["#newOvBtn", "#newOvMenu"], ["#shareBtn", "#shareMenu"]])
