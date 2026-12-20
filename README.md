@@ -16,7 +16,6 @@ Rule-based poster overlays and collections for [Silo](https://siloserver.org). P
 - **Instant updates**: Sonarr and Radarr webhooks refresh just the title that changed.
 - **REST API**: everything the UI does, with labels other apps can put on posters.
 - **Safe by default**: dry runs, original posters backed up, nothing uploaded until you say so.
-- **Works on phones** as well as desktops.
 
 ![Collections](screens/collections.png)
 
