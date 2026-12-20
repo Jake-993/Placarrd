@@ -71,6 +71,7 @@
           </div>
         </label>
         <label class="check" title="When you pick an overlay in the list, switch the poster to a title that gets it (or matches its rules)"><input type="checkbox" id="autoSwitchChk" checked> Auto-switch poster</label>
+        <label class="check tv-toggle" id="tvToggle" title="See the poster at the size it shows on a TV across the room, and check its text is readable there"><input type="checkbox" id="tvChk"> TV preview <span class="tv-dot" id="tvDot"></span></label>
         <span class="match" id="matchNote"></span>
         <div class="spacer"></div>
         <div class="seg" id="modeSeg">
@@ -88,6 +89,13 @@
           <svg id="svg" viewBox="0 0 1000 1500" preserveAspectRatio="none"></svg>
           <svg id="ui" viewBox="0 0 1000 1500" preserveAspectRatio="none"></svg>
         </div>
+      </div>
+      <div class="tv-strip" id="tvStrip" hidden>
+        <div class="tv-screen">
+          <div class="tv-cap">On a TV, from the sofa</div>
+          <div class="tv-row" id="tvRow"></div>
+        </div>
+        <div class="tv-note" id="tvNote"></div>
       </div>
       <div class="preview-data" id="previewData"></div>
       <div class="stage-foot">
