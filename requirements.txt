@@ -8,3 +8,4 @@ numpy==2.*
 cairocffi==1.7.*
 yt-dlp[default]>=2026.11  # [default] brings the EJS scripts YouTube now needs
 deno>=2.3  # JavaScript runtime yt-dlp uses for YouTube
+imageio-ffmpeg>=0.6  # static ffmpeg: joins YouTube's separate video and audio for trailers above 360p

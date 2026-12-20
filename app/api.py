@@ -1046,7 +1046,8 @@ class Service(BaseModel):
     help: str
     enabled: bool
     settings: dict = Field(description="Its saved settings (keys masked)")
-    setting_info: list[dict] = Field(description="What each setting is: {key, label, type, default}")
+    setting_info: list[dict] = Field(description="What each setting is: {key, label, type, default}, plus "
+                                     "choices ([value, label] pairs) for type choice")
 
 
 @settings.get("/services", response_model=list[Service], summary="Every service Placarrd can read from")
@@ -1054,7 +1055,9 @@ def services():
     cfg = store.public_config()
     return [Service(key=s["key"], name=s["name"], about=s["about"], help=s["help"],
                     enabled=bool(cfg["sources"].get(s["key"], {}).get("enabled")), settings=cfg["sources"].get(s["key"], {}),
-                    setting_info=[{"key": k, "label": lab, "type": t, "default": d} for k, lab, t, d in s["settings"]])
+                    setting_info=[{"key": k, "label": lab, "type": t, "default": d,
+                                   **({"choices": s["choices"][k]} if k in s.get("choices", {}) else {})}
+                                  for k, lab, t, d in s["settings"]])
             for s in SOURCES]
 
 
@@ -1097,6 +1100,70 @@ def placeholders_live():
     """When someone plays a placeholder, its watched mark and resume point are cleared as soon as
     the play ends (setting `sources.placeholders.instant_unwatch`, on by default)."""
     return live.status()
+
+
+TrailerQuality = Literal["360p", "480p", "720p", "1080p", "best"]
+
+
+class TrailerTitle(BaseModel):
+    key: str = Field(examples=["movie:603"])
+    title: Optional[str] = None
+    state: Literal["done", "failed", "waiting"] = Field(description="done: the real trailer is in place. failed: it couldn't be "
+                                                        "downloaded (why says why; tried again the next day). waiting: not tried yet.")
+    quality: Optional[str] = Field(None, description="The quality setting the trailer in place was downloaded at")
+    height: Optional[int] = Field(None, examples=[720], description="Its actual height in pixels, when known")
+    want: Optional[str] = Field(None, description="The quality last asked for. Differs from quality while a swap to the new setting is pending or failed")
+    why: Optional[str] = None
+    tried: Optional[str] = None
+
+
+class Trailers(BaseModel):
+    enabled: bool = Field(description="Whether placeholders use the real trailer (setting `sources.placeholders.trailers`)")
+    quality: TrailerQuality = Field(description="Preferred size (setting `sources.placeholders.trailer_quality`). The largest one up to "
+                                    "it is used, or the smallest above it when a trailer doesn't come that small. best takes the largest there is")
+    choices: list[str] = Field(examples=[["360p", "480p", "720p", "1080p", "best"]])
+    can_join: bool = Field(description="ffmpeg is available. YouTube only serves 360p as one file; without ffmpeg every quality falls back to it")
+    per_run: int = Field(description="How many trailers are downloaded (or swapped to a new quality) each run")
+    titles: list[TrailerTitle] = Field(description="Every placeholder and where its trailer stands, soonest first")
+
+
+class TrailersPatch(BaseModel):
+    enabled: Optional[bool] = None
+    quality: Optional[TrailerQuality] = Field(None, description="Trailers already downloaded at another quality are swapped a few each run")
+
+
+def _trailers() -> Trailers:
+    c = store.load_config()["sources"].get("placeholders") or {}
+    rows = []
+    for k, v in sorted(placeholders.load_state().items(), key=lambda kv: kv[1].get("release") or "9999"):
+        tr = v.get("trailer_state") or {}
+        state = tr.get("state") if tr.get("state") in ("done", "failed") else "waiting"
+        rows.append(TrailerTitle(key=k, title=v.get("title"), state=state,
+                                 quality=tr.get("quality", "360p") if state == "done" else None, height=tr.get("height"),
+                                 want=tr.get("want"), why=tr.get("why"),
+                                 tried=datetime.fromtimestamp(tr["tried"], timezone.utc).isoformat() if tr.get("tried") else None))
+    return Trailers(enabled=bool(c.get("trailers")), quality=placeholders.trailer_quality(c), choices=list(placeholders.TRAILER_QUALITIES),
+                    can_join=bool(placeholders.find_ffmpeg()), per_run=placeholders.TRAILERS_PER_RUN, titles=rows)
+
+
+@ph.get("/trailers", response_model=Trailers, summary="Trailer settings and where each placeholder's trailer stands")
+def get_trailers():
+    """Placeholders can swap their stock clip for the title's real trailer from YouTube, at a preferred quality."""
+    return _trailers()
+
+
+@ph.patch("/trailers", response_model=Trailers, summary="Turn trailers on or off, or choose their quality")
+def patch_trailers(body: TrailersPatch):
+    """Send only what changes. The same settings are `trailers` and `trailer_quality` under
+    `sources.placeholders` in PATCH /settings."""
+    cfg = store.load_config()
+    c = cfg["sources"].setdefault("placeholders", {})
+    if body.enabled is not None:
+        c["trailers"] = body.enabled
+    if body.quality is not None:
+        c["trailer_quality"] = body.quality
+    store.save_config(ui._validate(cfg))
+    return _trailers()
 
 
 @ph.delete("", summary="Delete every placeholder", responses={409: {"model": Error}})

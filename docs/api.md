@@ -12,7 +12,7 @@ Everything Placarrd's pages do is also available to other programs through a RES
 | Labels | Put a label on a title, with optional text and expiry, by Silo id or TMDB/TVDB/IMDb id |
 | Runs | Start a run or dry run (everything, only Movies or Shows with `kind`, or one overlay with `overlay`), follow its progress, time left and log, restore every original poster |
 | Settings | Read and change Silo, schedule, webhook and service settings |
-| Placeholders, webhooks, images | List and remove placeholders, see how placeholder plays are being cleared, get the webhook addresses and recent events, upload and delete images |
+| Placeholders, webhooks, images | List and remove placeholders, choose trailer quality and see where each trailer stands, see how placeholder plays are being cleared, get the webhook addresses and recent events, upload and delete images |
 | Collections | List, add, change, delete, preview and sync collections |
 | Backup | Export everything (settings, overlays, images, labels) as one file and restore it |
 
