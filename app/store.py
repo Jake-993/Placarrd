@@ -196,3 +196,23 @@ def assets_dir() -> Path:
     d = _p("assets")
     d.mkdir(exist_ok=True)
     return d
+
+
+BUILTIN_ASSETS = Path(__file__).resolve().parent / "assets" / "seasonal"
+
+
+def builtin_assets() -> list[str]:
+    """Images that ship with Placarrd (the seasonal pack's decorations)."""
+    return sorted(f.name for f in BUILTIN_ASSETS.glob("*.png"))
+
+
+def asset_path(name: str) -> Path | None:
+    """An image by name: the user's own first, then one that ships with Placarrd. None when it's neither
+    (or the name tries to reach outside those folders)."""
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    for d in (assets_dir(), BUILTIN_ASSETS):
+        f = d / name
+        if f.is_file():
+            return f
+    return None

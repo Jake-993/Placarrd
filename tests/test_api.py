@@ -78,7 +78,7 @@ def test_image_assets(client):
     assert r.status_code == 200, r.text
     name = r.json()["name"]
     assert "/" not in name and name.endswith(".png")
-    assert client.get("/api/assets").json() == [name]
+    assert client.get("/api/assets").json()[0] == name  # then the images that ship with Placarrd
     assert client.get(f"/api/assets/{name}").status_code == 200
     layer = {"type": "image", "asset": name, "x": 100, "y": 100, "w": 400, "h": 200, "rotation": 30}
     r = client.post("/api/render", json={"source": "sample:series", "layers": [layer], "vars": {}})
@@ -89,7 +89,7 @@ def test_image_assets(client):
     r = client.post("/api/render", json={"source": "sample:series", "layers": [{**layer, "asset": "../config.json"}], "vars": {}})
     assert r.status_code == 200
     assert client.delete(f"/api/assets/{name}").status_code == 200
-    assert client.get("/api/assets").json() == []
+    assert name not in client.get("/api/assets").json()
 
 
 def test_export_import_round_trip(client):

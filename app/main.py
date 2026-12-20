@@ -416,7 +416,8 @@ ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,80}\.png$")
 
 @app.get("/api/assets")
 def list_assets():
-    return sorted(f.name for f in store.assets_dir().glob("*.png"))
+    own = sorted(f.name for f in store.assets_dir().glob("*.png"))
+    return own + [n for n in store.builtin_assets() if n not in own]
 
 
 @app.post("/api/assets")
@@ -444,8 +445,8 @@ async def upload_asset(request: Request):
 
 @app.get("/api/assets/{name}")
 def get_asset(name: str):
-    f = store.assets_dir() / name
-    if not ASSET_RE.match(name) or not f.exists():
+    f = store.asset_path(name) if ASSET_RE.match(name) else None
+    if f is None:
         raise HTTPException(404)
     return FileResponse(f, media_type="image/png")
 
@@ -454,6 +455,8 @@ def get_asset(name: str):
 def delete_asset(name: str):
     f = store.assets_dir() / name
     if not ASSET_RE.match(name) or not f.exists():
+        if ASSET_RE.match(name) and name in store.builtin_assets():
+            raise HTTPException(409, "This image comes with Placarrd, so it can't be deleted")
         raise HTTPException(404)
     f.unlink()
     return {"ok": True}
@@ -471,8 +474,8 @@ def export(ids: str = ""):
     for o in ovs:
         for l in o["layers"]:
             name = l.get("asset")
-            f = store.assets_dir() / str(name or "")
-            if l.get("type") == "image" and name and ASSET_RE.match(name) and f.exists():
+            f = store.asset_path(str(name or "")) if name and ASSET_RE.match(str(name)) else None
+            if l.get("type") == "image" and f is not None:
                 assets[name] = base64.b64encode(f.read_bytes()).decode()
     body = {"placarrd": 1, "overlays": ovs, "assets": assets}
     fname = "placarrd-overlays.json" if len(ovs) != 1 else re.sub(r"[^A-Za-z0-9-]+", "-", ovs[0]["name"]).strip("-").lower() + ".placarrd.json"

@@ -407,8 +407,9 @@ def list_overlays(enabled: Optional[bool] = Query(None, description="Only enable
 
 @overlays.get("/presets", response_model=list[Overlay], summary="The starter overlays")
 def overlay_presets(seasonal: Optional[bool] = Query(None, description="Only the seasonal pack (true), or only the year-round starters (false)")):
-    """The built-in starter designs. POST one to /overlays to add it. The seasonal pack (Christmas, New Year, Easter,
-    Halloween and more) comes switched off, each with its own active dates: POST /overlays/presets/seasonal adds them all."""
+    """The built-in starter designs. POST one to /overlays to add it. The seasonal pack (decorated frames for Christmas,
+    New Year, Winter, Valentine's, Easter, Summer holidays and Halloween) comes switched off, each with its own active
+    dates: POST /overlays/presets/seasonal adds them all."""
     return [o for o in default_overlays() if seasonal is None or bool(o.get("active")) == seasonal]
 
 
@@ -417,8 +418,8 @@ def overlay_presets(seasonal: Optional[bool] = Query(None, description="Only the
 def add_seasonal_pack(enabled: bool = Query(True, description="Add them switched on. Each still only shows between its own dates."),
                       names: str = Query("", description="Comma-separated preset names to add, such as `Christmas,Halloween`. Empty: the whole pack"),
                       skip_existing: bool = Query(True, description="Leave out any whose name an overlay already has")):
-    """Adds the seasonal overlays to the bottom of the list, with new ids. They share the Corner slot, so the finale and
-    new-season ribbons above them still win on the titles they're for. Returns the overlays added."""
+    """Adds the seasonal frames to the bottom of the list, with new ids, so every other overlay draws on top of them.
+    They share the Season slot and their dates don't overlap. Returns the overlays added."""
     cfg = store.load_config()
     want = {n.strip().lower() for n in names.split(",") if n.strip()}
     pack = seasonal_overlays(enabled)
@@ -1065,7 +1066,7 @@ class Asset(BaseModel):
 images = router("Images", "/images")
 
 
-@images.get("", response_model=list[str], summary="List images")
+@images.get("", response_model=list[str], summary="List images (yours, then the ones that ship with Placarrd)")
 def list_images():
     return ui.list_assets()
 
@@ -1084,7 +1085,8 @@ def get_image(name: str):
     return ui.get_asset(name)
 
 
-@images.delete("/{name}", status_code=204, summary="Delete an image", responses={404: {"model": Error}})
+@images.delete("/{name}", status_code=204, summary="Delete an image",
+                responses={404: {"model": Error}, 409: {"model": Error, "description": "It ships with Placarrd"}})
 def delete_image(name: str):
     ui.delete_asset(name)
     return Response(status_code=204)

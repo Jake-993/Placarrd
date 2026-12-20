@@ -291,7 +291,9 @@ def test_images(env):
     Image.new("RGBA", (20, 10)).save(b, "PNG")
     r = c.post("/api/v1/images", files={"file": ("logo.png", b.getvalue(), "image/png")})
     assert r.status_code == 201 and r.json()["name"] == "logo.png"
-    assert c.get("/api/v1/images").json() == ["logo.png"]
+    got = c.get("/api/v1/images").json()
+    assert got[0] == "logo.png" and "christmas-tinsel.png" in got  # yours, then the built-in ones
+    assert c.delete("/api/v1/images/christmas-tinsel.png").status_code == 409
     assert c.get("/api/v1/images/logo.png").headers["content-type"] == "image/png"
     assert c.delete("/api/v1/images/logo.png").status_code == 204
     assert c.get("/api/v1/images/logo.png").status_code == 404
@@ -386,6 +388,8 @@ def test_seasonal_pack(env):
     pack = c.get("/api/v1/overlays/presets?seasonal=true").json()
     assert pack and all(p["active"] and p["enabled"] is False for p in pack)
     assert not any(p.get("active") for p in c.get("/api/v1/overlays/presets?seasonal=false").json())
+    assert "christmas-tinsel.png" in c.get("/api/v1/images").json()
+    assert c.get("/api/v1/images/christmas-tinsel.png").status_code == 200
     r = c.post("/api/v1/overlays/presets/seasonal?names=Christmas,halloween")
     assert r.status_code == 201 and [o["name"] for o in r.json()] == ["Christmas", "Halloween"] and r.json()[0]["enabled"]
     assert c.post("/api/v1/overlays/presets/seasonal?names=Christmas").json() == []  # already there

@@ -10,18 +10,19 @@ An overlay is made of three parts.
 
 ## Seasonal pack
 
-*New → Seasonal pack* adds ready-made corner ribbons that switch themselves on for their time of year. Pick one, or *Add the whole pack*. They're also in the setup wizard's templates.
+*New → Seasonal pack* adds decorated frames that switch themselves on for their time of year. Pick one, or *Add the whole pack*. They're also in the setup wizard's templates.
 
-| Overlay | Dates | On |
+| Overlay | Dates | Decoration |
 |---|---|---|
-| Christmas | 1 Dec to 27 Dec | every title |
-| New Year | 28 Dec to 2 Jan | every title |
-| Date night | 7 Feb to 14 Feb | romance |
-| Easter | Good Friday to Easter Monday | every title |
-| School's out | 15 Jul to 31 Aug | family and animation |
-| Halloween | 1 Oct to 31 Oct | horror |
+| Christmas | 1 Dec to 27 Dec | tinsel round the edge, baubles, holly |
+| New Year | 28 Dec to 2 Jan | streamers, confetti, gold sparkles |
+| Winter | 3 Jan to 6 Feb | icicles, snowflakes, a snow drift |
+| Valentine's | 7 Feb to 14 Feb | a border of hearts |
+| Easter | Good Friday to Easter Monday | bunting, painted eggs in the grass |
+| Summer holidays | 15 Jul to 31 Aug | sunshine, bunting, waves and a beach ball |
+| Halloween | 1 Oct to 31 Oct | cobwebs, spiders, bats, jack-o'-lanterns |
 
-They share the corner slot and sit below the finale and new-season ribbons, so those still win on the titles they're for. Change the dates, wording, colours or rules like any other overlay. On a fresh install they come switched off, so no poster changes until you turn them on.
+Each one is an image layer covering the poster, clear in the middle, and goes on every title while its dates last. They have their own *Season* slot, so they show with your other overlays, and they sit at the bottom of the list so everything else draws on top. The dates don't overlap. Change the dates, add rules (for example, Halloween only on horror) or add your own text like any other overlay. On a fresh install they come switched off, so no poster changes until you turn them on. The images come with Placarrd and are listed with your own in the image picker.
 
 Text can show any value, with optional formatting:
 

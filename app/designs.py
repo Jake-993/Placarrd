@@ -70,18 +70,10 @@ def plate(text: str, fill: str, color: str, y: int = 520, w: int = 620) -> list[
     return _label("Plate", text, fill, color, {"x": 30, "y": y, "w": w, "h": 130}, 14, 96, 700, 20, 30)
 
 
-def festive_ribbon(text: str, fill: str, trim: str, color: str) -> list[dict]:
-    """A corner ribbon with a thin trim line inset along both edges, for the seasonal pack."""
-    geo = {"x": 280, "y": 175, "w": 920, "h": 170, "rotation": 45}
-    return [
-        {"id": _id(), "name": "Ribbon", "type": "rect", **geo, "fill": fill, "radius": 0,
-         "stroke": "#000000", "stroke_width": 0, "opacity": 1, "visible": True},
-        {"id": _id(), "name": "Trim", "type": "rect", "x": 280, "y": 191, "w": 920, "h": 138, "rotation": 45,
-         "fill": fill, "fill_enabled": False, "radius": 0, "stroke": trim, "stroke_width": 9, "opacity": 1, "visible": True},
-        {"id": _id(), "name": "Label", "type": "text", **geo, "text": text, "font": "narrow",
-         "font_weight": 700, "font_size": 100, "letter_spacing": 20, "color": color,
-         "align": "center", "uppercase": True, "fit": True, "padding": 180, "opacity": 1, "visible": True},
-    ]
+def decoration(asset: str) -> list[dict]:
+    """A full-poster seasonal frame: one of the images that ship with Placarrd (app/assets/seasonal)."""
+    return [{"id": _id(), "name": "Decoration", "type": "image", "x": 0, "y": 0, "w": 1000, "h": 1500, "rotation": 0,
+             "asset": asset, "fit_mode": "stretch", "opacity": 1, "visible": True}]
 
 
 def C(field, op, value="", value2=""):
@@ -96,29 +88,19 @@ def ov(name, slot, applies, conds, layers, match="all", enabled=True, sample=Non
     return out
 
 
-def _genre(*names: str) -> list[dict]:
-    """Any of these genres, from Silo, Radarr or Sonarr (use with match="any")."""
-    want = ",".join(names)
-    return [C("silo.genres", "contains", want), C("radarr.genres", "contains", want), C("sonarr.genres", "contains", want)]
-
-
 def seasonal_overlays(enabled: bool = False) -> list[dict]:
-    """The seasonal pack: corner ribbons that switch themselves on and off with their active dates, every year.
-    They sit in the corner slot after the finale and new-season ribbons, so those still win on the titles they're for.
+    """The seasonal pack: decorated frames (tinsel, snow, confetti, hearts, bunting, cobwebs) that switch themselves
+    on and off with their active dates, every year. They have their own slot, so they go with everything else, and
+    they sit at the bottom of the list so other overlays draw on top of them.
     Off until picked, so nobody's posters change on the first of the month without asking."""
     return [
-        ov("Christmas", "Corner", "both", [], festive_ribbon("Christmas", "#B3202A", "#E8C15A", BONE),
-           enabled=enabled, active=("12-01", "12-27")),
-        ov("New Year", "Corner", "both", [], festive_ribbon("New Year", "#111111", "#E8C15A", "#E8C15A"),
-           enabled=enabled, active=("12-28", "01-02")),
-        ov("Date night", "Corner", "both", _genre("romance"), festive_ribbon("Date night", "#D63A64", "#F7C6D3", BONE),
-           match="any", enabled=enabled, active=("02-07", "02-14"), sample={"silo.genres": ["Romance"]}),
-        ov("Easter", "Corner", "both", [], festive_ribbon("Easter", "#F4D35E", "#7A5CC2", "#3B2A66"),
-           enabled=enabled, active=("easter-2", "easter+1")),
-        ov("School's out", "Corner", "both", _genre("family", "animation"), festive_ribbon("School's out", "#2BA6B5", "#FFD23F", BONE),
-           match="any", enabled=enabled, active=("07-15", "08-31"), sample={"silo.genres": ["Family"]}),
-        ov("Halloween", "Corner", "both", _genre("horror"), festive_ribbon("Halloween", "#EE7A1A", "#111111", INK),
-           match="any", enabled=enabled, active=("10-01", "10-31"), sample={"silo.genres": ["Horror"]}),
+        ov("Christmas", "Season", "both", [], decoration("christmas-tinsel.png"), enabled=enabled, active=("12-01", "12-27")),
+        ov("New Year", "Season", "both", [], decoration("new-year-confetti.png"), enabled=enabled, active=("12-28", "01-02")),
+        ov("Winter", "Season", "both", [], decoration("winter-snow.png"), enabled=enabled, active=("01-03", "02-06")),
+        ov("Valentine's", "Season", "both", [], decoration("valentine-hearts.png"), enabled=enabled, active=("02-07", "02-14")),
+        ov("Easter", "Season", "both", [], decoration("easter-bunting.png"), enabled=enabled, active=("easter-2", "easter+1")),
+        ov("Summer holidays", "Season", "both", [], decoration("summer-sun.png"), enabled=enabled, active=("07-15", "08-31")),
+        ov("Halloween", "Season", "both", [], decoration("halloween-cobwebs.png"), enabled=enabled, active=("10-01", "10-31")),
     ]
 
 
@@ -166,8 +148,6 @@ def default_overlays() -> list[dict]:
            [C("sonarr.premiered_ago", "lte", 21), C("sonarr.premiered_season", "eq", 1)], ribbon("New series", TEAL, BONE)),
         ov("New season", "Corner", "series",
            [C("sonarr.premiered_ago", "lte", 21), C("sonarr.premiered_season", "gt", 1)], ribbon("New season", AMBER)),
-        # ---- seasonal pack: same corner, only between their dates ----------------------
-        *seasonal_overlays(),
 
         # ---- top pill ---------------------------------------------------------
         ov("Trending on the server", "Top", "both", [C("tracearr.rank", "lte", 10), C("tracearr.viewers", "gte", 2)],
@@ -196,6 +176,8 @@ def default_overlays() -> list[dict]:
            plate("IMDb {silo.rating_imdb}", "#F5C518", INK), enabled=False, sample={"silo.rating_imdb": 8.1}),
         ov("Rotten Tomatoes", "Rating", "both", [C("silo.rating_rt_critic", "gte", 75)],
            plate("RT {silo.rating_rt_critic}%", RED, BONE), enabled=False, sample={"silo.rating_rt_critic": 94}),
+        # ---- seasonal frames: last, so everything else draws on top; only between their dates ----
+        *seasonal_overlays(),
     ])
 
 

@@ -1057,18 +1057,19 @@ async function drawNewMenu() {
   const pack = presets.filter(hasActive);
   if (pack.length) {
     m.append(h("div", { class: "menu-sep" }, "Seasonal pack"));
-    m.append(h("button", { title: "Adds every seasonal overlay below. Each one only shows between its dates.", onclick: () => addOverlays(pack) }, "Add the whole pack"));
-    for (const p of pack) m.append(h("button", { onclick: () => addOverlay(p) }, p.name, h("span", { class: "menu-dim" }, activeLabel(p.active))));
+    m.append(h("button", { title: "Adds every seasonal frame below, at the bottom of the list. Each one only shows between its dates.", onclick: () => addOverlays(pack, true) }, "Add the whole pack"));
+    for (const p of pack) m.append(h("button", { onclick: () => addOverlays([p], true) }, p.name, h("span", { class: "menu-dim" }, activeLabel(p.active))));
   }
 }
 function addOverlay(p) { addOverlays([p]); }
-function addOverlays(ps) {
+/* atBottom: seasonal frames go last, so every other overlay draws on top of them */
+function addOverlays(ps, atBottom = false) {
   snapshot();
   const added = ps.map((p) => { const ov = JSON.parse(JSON.stringify(p)); ov.id = uid(); ov.enabled = true; ov.layers.forEach((l) => (l.id = uid())); return ov; });
-  const i = S.cfg.overlays.findIndex((o) => o.id === S.ovId);
+  const i = atBottom ? S.cfg.overlays.length - 1 : S.cfg.overlays.findIndex((o) => o.id === S.ovId);
   S.cfg.overlays.splice(i + 1, 0, ...added);
   S.ovId = added[0].id; S.sel = null; S.side = "rules";
-  if (added.length > 1) toast(`Added ${added.length} seasonal overlays. Each shows only between its dates.`);
+  if (added.length > 1) toast(`Added ${added.length} seasonal frames at the bottom of the list. Each shows only between its dates.`);
   markDirty(); drawAll();
 }
 

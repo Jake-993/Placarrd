@@ -180,18 +180,39 @@ def test_active_dates_with_rules():
 
 
 def test_seasonal_pack():
+    from app import store
     pack = seasonal_overlays()
-    assert {o["name"] for o in pack} >= {"Christmas", "New Year", "Easter", "Halloween"}
-    assert all(o["active"] and not o["enabled"] and o["slot"] == "Corner" for o in pack)
+    assert {o["name"] for o in pack} >= {"Christmas", "New Year", "Easter", "Halloween", "Valentine's"}
+    assert all(o["active"] and not o["enabled"] and o["slot"] == "Season" for o in pack)
+    for o in pack:  # each one's decoration ships with Placarrd
+        assets = [l["asset"] for l in o["layers"] if l["type"] == "image"]
+        assert assets and all(store.asset_path(a) for a in assets), o["name"]
     names = [o["name"] for o in default_overlays()]
-    assert names.index("Christmas") > names.index("Season finale")  # the finale ribbons still win the corner
+    assert names[-len(pack):] == [o["name"] for o in pack]  # last, so everything else draws over the frame
     on = [{**o, "enabled": True} for o in pack]
-    pick = lambda d, f=None: [o["name"] for o in choose(on, f or {}, "movie", d)]
+    pick = lambda d: [o["name"] for o in choose(on, {}, "movie", d)]
     assert pick(date(2026, 12, 20)) == ["Christmas"]
     assert pick(date(2026, 12, 31)) == ["New Year"]
-    assert pick(date(2026, 10, 10)) == [] and pick(date(2026, 10, 10), {"radarr.genres": ["Horror"]}) == ["Halloween"]
+    assert pick(date(2027, 1, 20)) == ["Winter"]
+    assert pick(date(2026, 10, 10)) == ["Halloween"]
     assert pick(date(2027, 3, 28)) == ["Easter"]
     assert pick(date(2026, 6, 1)) == []
+    # dates don't overlap, so the slot never has to pick between two of them
+    d, seen = date(2027, 1, 1), []
+    while d.year == 2027:
+        assert len(pick(d)) <= 1, d
+        d += __import__("datetime").timedelta(days=1)
+
+
+def test_seasonal_frame_renders(tmp_path, monkeypatch):
+    from app import store
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    xmas = seasonal_overlays()[0]
+    out = Image.open(io.BytesIO(render.render_to_jpeg(_img(500, 750), xmas["layers"], {})))
+    plain = Image.open(io.BytesIO(render.render_to_jpeg(_img(500, 750), [], {})))
+    edge = lambda im: im.convert("RGB").crop((0, 0, 20, im.height)).getcolors(1 << 20)
+    assert len(edge(out)) > len(edge(plain))  # the frame is drawn
+    assert out.convert("RGB").getpixel((out.width // 2, out.height // 2)) == plain.convert("RGB").getpixel((plain.width // 2, plain.height // 2))
 
 
 # ------------------------------------------------------------------ render
