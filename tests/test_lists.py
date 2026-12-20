@@ -412,6 +412,33 @@ def test_genre_include_and_exclude():
     assert members == []
 
 
+def test_release_year_filter():
+    assert collections.normalise({"years": {"from": "2025", "to": None}})["years"] == {"from": 2025, "to": None}
+    assert collections.normalise({"years": {"from": 2010, "to": 1990}})["years"] == {"from": 1990, "to": 2010}  # swapped
+    assert collections.normalise({"years": {"from": "soon", "to": 99}})["years"] == {"from": None, "to": None}
+    assert collections.normalise({})["years"] == {"from": None, "to": None}
+
+    def yr(cid, tmdb, year):
+        r = lang_row(cid, cid.upper(), "en", tmdb=tmdb)
+        r["year"] = year
+        return r
+    rows = [yr("a", 1, 1994), yr("b", 2, 2003), yr("c", 3, 2025), yr("d", 4, None)]
+    # a list: the list's year wins, else Silo's; unknown years are kept
+    entries = [lists.entry("movie", tmdb=1), lists.entry("movie", tmdb=2, year=1999), lists.entry("movie", tmdb=3),
+               lists.entry("movie", tmdb=4), lists.entry("movie", tmdb=8, year=2026), lists.entry("movie", tmdb=9, year=1980)]
+    col = collections.normalise(trakt(languages=[], years={"from": 2000}))
+    members, missing = collections.pick_list(col, rows, entries)
+    assert [r["content_id"] for r in members] == ["c", "d"]
+    assert [e["tmdb_id"] for e in missing] == [8]
+    col = collections.normalise(trakt(languages=[], years={"to": 1999}))
+    assert [r["content_id"] for r in collections.pick_list(col, rows, entries)[0]] == ["a", "b", "d"]
+    # rules
+    rules = {"id": "r", "kind": "rules", "applies": "movie", "conditions": [{"field": "silo.title", "op": "exists"}], "languages": []}
+    assert [r["content_id"] for r in collections.pick({**rules, "years": {"from": 2000, "to": 2024}}, rows)] == ["b", "d"]
+    assert [r["content_id"] for r in collections.pick({**rules, "years": {"from": 2025}}, rows)] == ["c", "d"]
+    assert len(collections.pick(rules, rows)) == 4
+
+
 def test_blocklist_this_collection_or_every_one(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from app import blocklist, main

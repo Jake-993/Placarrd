@@ -195,6 +195,14 @@ def test_missing_titles_in_left_out_languages_are_skipped(arr):
     assert [p["id"] for p in got["placeholders"]] == ["700"]
 
 
+def test_missing_titles_outside_the_year_range_are_skipped(arr):
+    c = col(placeholders=True, grab=False)
+    c["languages"], c["years"] = [], {"from": 2025, "to": None}
+    entries = [lists.entry("movie", tmdb=701), lists.entry("movie", tmdb=700, year=2026)]  # Radarr says 2024 for 701
+    got = missing.handle(CFG, c, entries, {}, False, lambda s: None, missing.Resolver(CFG))
+    assert [p["id"] for p in got["placeholders"]] == ["700"]
+
+
 def test_titles_being_grabbed_skip_the_placeholder_until_the_grace_runs_out(arr, monkeypatch):
     FakeArr.known[704] = {"kind": "movie", "title": "Not Out Yet", "out": "2099-01-01T00:00:00Z"}  # in cinemas, say, but not digital
     c = col(placeholders=True, grab=True, max_per_run=1)

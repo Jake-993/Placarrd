@@ -42,7 +42,20 @@ def list_collections():
     return [{**c, "status": st.get(c["id"], {})} for c in store.load_config().get("collections") or []]
 
 
-@router.post("", status_code=201, summary="Add a collection (languages defaults to [\"en\"], languages_mode to \"only\")")
+COLLECTION_FILTERS = ("Filters on rules collections and on lists Placarrd reads: `languages` (ISO 639-1 codes) with "
+                      "`languages_mode` \"only\" or \"not\"; `genres` {\"include\": [...], \"exclude\": [...]}; "
+                      "`years` {\"from\": 2000, \"to\": null}, the release year range, both ends inclusive, null for no limit "
+                      "(swapped if given the wrong way round). Titles whose language, genres or year aren't known pass.")
+COLLECTION_BODY = {"requestBody": {"required": True, "content": {"application/json": {
+    "schema": {"type": "object", "additionalProperties": True},
+    "example": {"name": "Modern favourites", "kind": "rules", "applies": "movie",
+                "conditions": [{"field": "silo.rating_imdb", "op": "gte", "value": "7.5"}],
+                "languages": ["en"], "languages_mode": "only",
+                "genres": {"include": [], "exclude": ["Horror"]}, "years": {"from": 2000, "to": None}}}}}}
+
+
+@router.post("", status_code=201, summary="Add a collection (languages defaults to [\"en\"], languages_mode to \"only\")",
+             description=COLLECTION_FILTERS, openapi_extra=COLLECTION_BODY)
 async def add_collection(request: Request):
     body = await _body(request)
     cols = store.load_config().get("collections") or []
@@ -289,12 +302,16 @@ async def _update(cid: str, request: Request) -> dict:
     return _save(cols)[i]
 
 
-@router.put("/{cid}", summary="Change a collection (fields left out stay as they were)")
+@router.put("/{cid}", summary="Change a collection (fields left out stay as they were)",
+            description=COLLECTION_FILTERS, openapi_extra=COLLECTION_BODY)
 async def put_collection(cid: str, request: Request):
     return await _update(cid, request)
 
 
-@router.patch("/{cid}", summary="Change some fields of a collection")
+@router.patch("/{cid}", summary="Change some fields of a collection",
+              description=COLLECTION_FILTERS + " For example {\"years\": {\"from\": 2025, \"to\": null}}.",
+              openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+                  "schema": {"type": "object", "additionalProperties": True}, "example": {"years": {"from": 2025, "to": None}}}}}})
 async def patch_collection(cid: str, request: Request):
     return await _update(cid, request)
 

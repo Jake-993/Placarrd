@@ -474,3 +474,17 @@ def test_overlay_readability(env):
     got = c.get("/api/v1/overlays/rb/readability").json()
     assert got["readable"] and got["texts"][0]["text"] == "NEW EPISODE" and got["texts"][0]["layer"] == "b-0"
     assert c.get("/api/v1/overlays/nope/readability").status_code == 404
+
+
+def test_collection_release_years_over_the_api(env):
+    _, c = env
+    got = c.post("/api/v1/collections", json={"name": "Recent", "kind": "rules",
+                                               "conditions": [{"field": "silo.title", "op": "exists"}],
+                                               "years": {"from": 2025}})
+    assert got.status_code == 201 and got.json()["years"] == {"from": 2025, "to": None}
+    cid = got.json()["id"]
+    assert c.patch(f"/api/v1/collections/{cid}", json={"years": {"from": 2010, "to": 1999}}).json()["years"] == {"from": 1999, "to": 2010}
+    assert c.patch(f"/api/v1/collections/{cid}", json={"years": {"from": None, "to": None}}).json()["years"] == {"from": None, "to": None}
+    spec = c.get("/api/v1/openapi.json").json()
+    op = spec["paths"]["/collections/{cid}"]["patch"]
+    assert "years" in op["description"] and op["requestBody"]["content"]["application/json"]["example"]["years"]["from"] == 2025
