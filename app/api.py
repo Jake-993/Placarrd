@@ -382,20 +382,64 @@ def overlay_presets():
     return default_overlays()
 
 
-@overlays.get("/export", summary="Export overlays as a file",
-              responses={200: {"content": {"application/json": {}}, "description": "A .placarrd.json file"}})
-def export_overlays(ids: str = Query("", description="Comma-separated overlay ids. Empty: all of them")):
-    """The same file as Export in the designer: the overlays plus the images they use."""
-    return ui.export(ids)
+SHARE_BODY = {"requestBody": {"required": True, "content": {"application/json": {"schema": {
+    "oneOf": [
+        {"type": "object", "title": "Export file", "description": "A .placarrd.json file as it is, from /overlays/export or the designer",
+         "properties": {"placarrd": {"type": "integer"}, "name": {"type": "string"}, "overlays": {"type": "array", "items": {"type": "object"}},
+                        "assets": {"type": "object", "additionalProperties": {"type": "string"}}}, "required": ["overlays"]},
+        {"type": "object", "title": "Share code", "properties": {"code": {"type": "string", "example": "placarrd1:eNqrVspMUbIyNDLQUcrPS1WyUkpMTEpLLlFSSE..."},
+                                                                 "pick": {"type": "array", "items": {"type": "integer"}}}, "required": ["code"]},
+        {"type": "object", "title": "Link", "description": "A link to a .placarrd.json file or to a page holding a share code (a gist page works too)",
+         "properties": {"url": {"type": "string", "example": "https://gist.github.com/someone/0123abcd"},
+                        "pick": {"type": "array", "items": {"type": "integer"}}}, "required": ["url"]},
+    ]}}}}}
 
 
-@overlays.post("/import", response_model=list[Overlay], status_code=201, summary="Import an overlay file",
-               responses={400: {"model": Error}})
+class ShareCode(BaseModel):
+    code: str = Field(description="One line of text starting with placarrd1:. Paste it into Import in another Placarrd")
+    name: str
+    overlays: int = Field(description="How many overlays it holds")
+    images: int = Field(description="How many images it carries. Images make a code much longer")
+    length: int
+
+
+class SharePreview(BaseModel):
+    name: str = Field(description="The name the set was shared under")
+    overlays: list[dict] = Field(description="Its overlays with new ids. `index` is each one's position, for `pick`. Image layers' "
+                                             "`asset` is a key of `images`")
+    images: dict[str, str] = Field(description="The images it carries, as data: URLs")
+    assets: list[str] = []
+
+
+@overlays.get("/export", summary="Share overlays as a file or a share code",
+              response_model=None,
+              responses={200: {"model": ShareCode, "description": "format=code: a share code, as here. format=file: a .placarrd.json "
+                                                                  "file, the same shape as the Export file body of /overlays/import"},
+                         404: {"model": Error}})
+def export_overlays(ids: str = Query("", description="Comma-separated overlay ids, in the order to share them. Empty: all of them"),
+                    name: str = Query("", description="A name for the set. Default: the overlay's own name for one, else \"Placarrd overlays\""),
+                    format: Literal["file", "code"] = Query("file", description="file: a .placarrd.json download. code: a share code to paste")):
+    """The same as Share in the designer: the overlays plus the images they use. "Shows with" pairs are kept
+    between overlays in the set and dropped for ones left out."""
+    return ui.export(ids, name, format)
+
+
+@overlays.post("/import/preview", response_model=SharePreview, summary="Look inside a shared file, code or link",
+               responses={400: {"model": Error}}, openapi_extra=SHARE_BODY)
+async def preview_import(request: Request):
+    """What a file, share code or link holds, without saving anything. Send `pick` positions from here to
+    /overlays/import to import only some of them."""
+    return await ui.import_preview(request)
+
+
+@overlays.post("/import", response_model=list[Overlay], status_code=201, summary="Import a shared file, code or link",
+               responses={400: {"model": Error}}, openapi_extra=SHARE_BODY)
 async def import_overlays(request: Request,
                           mode: Literal["append", "replace"] = Query("append", description="append: add after the others. replace: swap them all for these"),
                           position: Literal["top", "bottom"] = Query("bottom")):
-    """Takes an export file (from /overlays/export or the designer) as the request body. Imported overlays get
-    new ids, so importing the same file twice gives two copies. Returns the imported overlays."""
+    """Takes an export file, `{"code": ...}` or `{"url": ...}`, with an optional `pick` list of positions
+    (see /overlays/import/preview). Imported overlays get new ids, so importing the same set twice gives two
+    copies. Images identical to ones you already have are reused. Returns the imported overlays."""
     got = (await ui.import_overlays(request))["overlays"]
     cfg = store.load_config()
     ovs = got if mode == "replace" else (got + cfg["overlays"] if position == "top" else cfg["overlays"] + got)
