@@ -1,6 +1,9 @@
 /* Placarrd — overlay designer for Silo. No framework, no build step. */
 "use strict";
 
+// Same test as the phone @media blocks in app.css: narrow, or a touch screen held upright.
+const PHONE_QUERY = "(max-width: 820px), (pointer: coarse) and (orientation: portrait) and (max-width: 1180px)";
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const h = (tag, attrs = {}, ...kids) => {
@@ -1380,7 +1383,7 @@ async function libPreview(r) {
   const img = h("img", { alt: r.title });
   const names = r.overlays.map(ovName);
   box.append(img, h("h3", {}, r.title), h("p", { class: "why" }, names.length ? names.join(" + ") : "No overlay today"));
-  if (matchMedia("(max-width: 820px)").matches) box.scrollIntoView({ block: "start", behavior: "smooth" }); // phones show it above the list
+  if (matchMedia(PHONE_QUERY).matches) box.scrollIntoView({ block: "start", behavior: "smooth" }); // phones show it above the list
   box.append(h("button", { class: "btn ghost", onclick: () => { show("designer"); S.pickedSource = true; $("#source").value = r.content_id; setSource(r.content_id); } }, "Open in designer"));
   const chosen = r.overlays.map((id) => S.cfg.overlays.find((o) => o.id === id)).filter(Boolean)
     .sort((a, b) => S.cfg.overlays.indexOf(b) - S.cfg.overlays.indexOf(a));
