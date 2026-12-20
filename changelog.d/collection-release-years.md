@@ -1,0 +1,2 @@
+### Added
+- Collections can keep only titles released in a range of years: from a year, up to a year, or both (for example nothing before 2000, or 2025 onwards), with quick buttons for the common ones. Works for rules collections and for lists Placarrd reads, using the list's own year where it gives one, otherwise Silo's (or Radarr's or Sonarr's for titles you don't have). Titles with no year are kept. In the API it's `years: {"from": 2000, "to": null}` on a collection.

@@ -153,6 +153,7 @@ def normalise(col: dict) -> dict:
     c["genres"] = {k: sorted({str(x).strip() for x in g.get(k) or [] if str(x).strip()}, key=str.lower) for k in ("include", "exclude")}
     c["poster"] = c.get("poster") if c.get("poster") in posters.MODES else "auto"
     c["languages_mode"] = "not" if c.get("languages_mode") == "not" else "only"
+    c["years"] = years(c.get("years"))
     if provider in lists.PROVIDERS:  # Placarrd reads only what the collection is for
         c["list"]["media_type"] = {"movie": "movie", "series": "tv"}.get(c["applies"], "all")
     return c
@@ -272,6 +273,40 @@ def genre_ok(col: dict, genres) -> bool | None:
     return (not inc or bool(inc & have)) and not (exc & have)
 
 
+YEAR_MIN, YEAR_MAX = 1870, 2200
+
+
+def _year(v) -> int | None:
+    try:
+        y = int(str(v).strip()[:4]) if v not in (None, "", True, False) else None
+    except (TypeError, ValueError):
+        return None
+    return y if y is not None and YEAR_MIN <= y <= YEAR_MAX else None
+
+
+def years(raw) -> dict:
+    """The release year filter: {"from": year or None, "to": year or None}, both inclusive.
+    Given the wrong way round, the two are swapped."""
+    raw = raw if isinstance(raw, dict) else {}
+    a, b = _year(raw.get("from")), _year(raw.get("to"))
+    if a and b and a > b:
+        a, b = b, a
+    return {"from": a, "to": b}
+
+
+def year_ok(col: dict, year) -> bool | None:
+    """Whether a title's release year passes the collection's year filter. None when the year
+    isn't known (the title passes, as with language and genres)."""
+    y = col.get("years") or {}
+    lo, hi = y.get("from"), y.get("to")
+    if not lo and not hi:
+        return True
+    have = _year(year)
+    if have is None:
+        return None
+    return (not lo or have >= lo) and (not hi or have <= hi)
+
+
 def lang_ok(col: dict, lang) -> bool:
     """Whether a title's original language passes the collection's filter. Unknown passes."""
     return languages.allowed(col, lang)
@@ -330,12 +365,18 @@ def pick(col: dict, rows: list[dict], today: date | None = None) -> list[dict]:
             continue
         if genre_ok(col, (r.get("fields") or {}).get("silo.genres")) is False or block.blocked(r):
             continue
+        if year_ok(col, _row_year(r)) is False:
+            continue
         res = [check(x, r.get("fields") or {}) for x in conds]
         if all(res) if col["match"] == "all" else any(res):
             out.append(r)
     out.sort(key=lambda r: str(r.get("title") or "").lower())
     out = order(col, out, today)
     return out[:col["limit"]] if col["limit"] else out
+
+
+def _row_year(r: dict):
+    return r.get("year") or (r.get("fields") or {}).get("silo.year")
 
 
 def whole_list(col: dict) -> bool:
@@ -364,11 +405,16 @@ def pick_slots(col: dict, rows: list[dict], entries: list[dict]) -> list[tuple[d
         list_genres = genre_ok(col, e.get("genres"))
         if list_genres is False or block.blocked(e):
             continue
+        list_year = year_ok(col, e.get("year"))  # the list's year for the title, else Silo's
+        if list_year is False:
+            continue
         r = match.find(e)
         if r is not None:
             if not e.get("language") and not lang_ok(col, (r.get("fields") or {}).get("silo.language")):
                 continue  # the list didn't say: Silo's (or Radarr's / Sonarr's) language
             if list_genres is None and genre_ok(col, (r.get("fields") or {}).get("silo.genres")) is False:
+                continue
+            if list_year is None and year_ok(col, _row_year(r)) is False:
                 continue
             if block.blocked(r):
                 continue

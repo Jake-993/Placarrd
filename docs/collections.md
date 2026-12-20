@@ -21,6 +21,8 @@ There are two kinds:
 
   **Genres.** Include only some genres (a title needs at least one of them) and leave others out. Lists use their own genres where they give them (Trakt, Simkl), otherwise Silo's. Titles with no genre data are kept.
 
+  **Release year.** Keep only titles released from one year, up to one year, or between the two (both included), for example nothing before 2000, or 2025 onwards. Quick buttons fill in the common ones. Lists use the year they give each title, otherwise Silo's; titles you don't have use Radarr's or Sonarr's year when the list doesn't say. Titles with no year are kept. In the API it's `years: {"from": 2000, "to": null}` on the collection (`null` for no limit).
+
   **Blocklist.** Hover a title in any collection's preview and press **Block** to keep it out of that collection or out of every collection. The **Blocklist** tab lists everything blocked, where you can let titles back in or change their reach.
 
   **Titles you don't have.** A list collection either leaves out titles that aren't on Silo, puts them in as placeholders, or adds them to Radarr and Sonarr (see Missing titles). Placeholders count toward the title limit. Previews show the real poster of each title you don't have (from TMDB when a TMDB key is set, otherwise Radarr or Sonarr), with the placeholder label as a badge. The preview shows exactly what will be in the collection, and puts anything cut by the limit under "Not making this collection".

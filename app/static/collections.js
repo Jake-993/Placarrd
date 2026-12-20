@@ -30,7 +30,7 @@ const TMDB_PRESETS = { trending: "Trending", popular: "Popular", top_rated: "Top
 function newCollection(p = {}) {
   return { id: uid(), name: "New collection", kind: "rules", enabled: true, applies: "both", match: "all",
     conditions: [{ field: "", op: "lte", value: "" }], sort: { field: "", dir: "asc" }, limit: 50, libraries: [],
-    show_in_tab: true, hide_empty: true, description: "", languages: ["en"], languages_mode: "only",
+    show_in_tab: true, hide_empty: true, description: "", languages: ["en"], languages_mode: "only", years: { from: null, to: null },
     rows: { home: false, library_pages: false, hero: false, size: 20, title: "" },
     window: { mode: "always", ranges: [], days: [] },
     ...JSON.parse(JSON.stringify(p)),
@@ -65,6 +65,15 @@ function genreOk(col, genres) {
   if (!have.length) return null;
   return (!inc.size || have.some((g) => inc.has(g))) && !have.some((g) => exc.has(g));
 }
+/* the release year filter, both ends inclusive: true / false, or null when the year isn't known (it passes) */
+const yearOf = (v) => { const y = parseInt(String(v ?? "").slice(0, 4), 10); return y >= 1870 && y <= 2200 ? y : null; };
+function yearOk(col, year) {
+  const lo = yearOf(col.years?.from), hi = yearOf(col.years?.to);
+  if (!lo && !hi) return true;
+  const y = yearOf(year);
+  if (y === null) return null;
+  return (!lo || y >= lo) && (!hi || y <= hi);
+}
 const BLOCK_IDS = ["tmdb_id", "tvdb_id", "imdb_id", "content_id"];
 function blockKeys(colId) {
   const keys = new Set();
@@ -88,6 +97,7 @@ function pickTitles(col, rows) {
     if (libs.size && (r.library_ids || []).length && !r.library_ids.some((l) => libs.has(l))) return false;
     if (!langOk(col, r.fields?.["silo.language"])) return false;
     if (genreOk(col, r.fields?.["silo.genres"]) === false || isBlocked(keys, r)) return false;
+    if (yearOk(col, r.year ?? r.fields?.["silo.year"]) === false) return false;
     const res = conds.map((c) => check(c, r.fields || {}));
     return col.match === "any" ? res.some(Boolean) : res.every(Boolean);
   });
@@ -305,9 +315,9 @@ function drawColEditor() {
       h("div", { style: "margin-top:10px" }, condList(col)),
       noRules ? h("p", { class: "warn" }, "Add at least one condition. A collection without rules stays empty.") : null,
       h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { col.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawCollections(); } }, "Add a condition"),
-      languagePicker(col), genrePicker(col)));
+      languagePicker(col), genrePicker(col), yearPicker(col)));
   } else if (readByUs(col)) {
-    box.append(step("Which titles", "Which of the list's titles go in?", forSeg(), languagePicker(col, col.list.provider), genrePicker(col, col.list.provider)));
+    box.append(step("Which titles", "Which of the list's titles go in?", forSeg(), languagePicker(col, col.list.provider), genrePicker(col, col.list.provider), yearPicker(col, col.list.provider)));
   }
 
   // 3. Titles you don't have (lists Placarrd reads)
@@ -456,6 +466,39 @@ function genrePicker(col, provider) {
     h("div", { class: "genre-pair" }, h("span", { class: "why" }, "Only"), box("include", "Any genre")),
     h("div", { class: "genre-pair" }, h("span", { class: "why" }, "Not"), box("exclude", "No genre left out")),
     h("p", { class: "helptext" }, (any ? "Titles in at least one genre from the first box and none from the second. " : "Every genre for now. ") + where + " Titles with no genre data are kept.")];
+}
+/* ---- release years: from and/or to, both included */
+function yearSaid(col) {
+  const lo = yearOf(col.years?.from), hi = yearOf(col.years?.to);
+  if (lo && hi) return lo === hi ? `Only titles released in ${lo}. ` : `Only titles released from ${lo} to ${hi}. `;
+  if (lo) return `Only titles released in ${lo} or later. `;
+  if (hi) return `Only titles released in ${hi} or earlier. `;
+  return "Any year for now. ";
+}
+function yearPicker(col, provider) {
+  col.years = { from: null, to: null, ...(col.years || {}) };
+  const now = new Date().getFullYear();
+  const help = h("p", { class: "helptext" });
+  const where = !provider ? "Silo's year for each title." : "The year the list gives each title, else Silo's.";
+  const paint = () => { help.textContent = yearSaid(col) + where + " Titles with no year are kept."; };
+  const box = (key, label) => {
+    const x = h("input", { id: `year-${key}`, type: "number", inputmode: "numeric", min: 1870, max: 2200, step: 1, placeholder: "Any", "aria-label": label });
+    x.value = col.years[key] ?? "";
+    x.addEventListener("input", () => { col.years[key] = yearOf(x.value); markDirty(); paint(); drawColRail(); drawColPreview(); });
+    x.addEventListener("change", () => {
+      const { from, to } = col.years;
+      if (from && to && from > to) { col.years = { from: to, to: from }; drawCollections(); return; }  // the wrong way round: swap
+      x.value = col.years[key] ?? "";
+    });
+    return x;
+  };
+  const quick = (t, from, to) => h("button", { type: "button", class: "tool", onclick: () => { col.years = { from, to }; markDirty(); drawCollections(); } }, t);
+  paint();
+  return [h("div", { class: "row" }, h("label", { class: "wide" }, "Release year")),
+    h("div", { class: "year-pair" }, h("span", { class: "why" }, "From"), box("from", "From year"), h("span", { class: "why" }, "to"), box("to", "To year")),
+    h("div", { class: "year-quick" }, quick("2000 onwards", 2000, null), quick(`${now} onwards`, now, null),
+      quick("Before 2000", null, 1999), col.years.from || col.years.to ? quick("Any year", null, null) : null),
+    help];
 }
 /* ---- blocking one title: just this collection, or every one */
 async function loadBlocklist() { C.block = await api("/api/blocklist").catch(() => C.block || []); }
@@ -722,7 +765,7 @@ function posterGrid(items, col = null) {
 }
 let listPrevT = null;
 function drawListPreview(col, box, refresh = false) {
-  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort, col.missing?.placeholders, col.genres, (C.block || []).length]);
+  const key = JSON.stringify([col.id, col.list, col.applies, col.libraries, col.limit, col.name, col.languages, col.languages_mode, col.sort, col.missing?.placeholders, col.genres, col.years, (C.block || []).length]);
   const paint = (res) => {
     if (curCol() !== col) return;
     box.innerHTML = "";
@@ -1058,9 +1101,10 @@ function drawColWizard() {
       h("p", {}, readByUs(col) ? "Placarrd reads this list as often as you pick here, and matches its titles to what's on Silo."
         : "Silo reads this list itself as often as you pick here, and shows the titles you already have."), ...rows];
   } else if (id === "filter") {
-    body = [h("h1", {}, "Any languages or genres to keep or leave out?"),
-      h("p", {}, "Optional. Narrow the collection down by the original language and the genres of each title. Leave both empty to take everything."),
-      languagePicker(col, col.kind === "list" ? col.list.provider : undefined), genrePicker(col, col.kind === "list" ? col.list.provider : undefined)];
+    const prov = col.kind === "list" ? col.list.provider : undefined;
+    body = [h("h1", {}, "Any languages, genres or years to keep or leave out?"),
+      h("p", {}, "Optional. Narrow the collection down by the original language, the genres and the release year of each title. Leave them empty to take everything."),
+      languagePicker(col, prov), genrePicker(col, prov), yearPicker(col, prov)];
   } else if (id === "missing") {
     const M = missingOf(col), mode = missingMode(M);
     const ph = S.cfg.sources.placeholders || {};

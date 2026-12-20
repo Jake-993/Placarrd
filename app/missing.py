@@ -211,6 +211,7 @@ class Resolver:
 def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, say, resolver: Resolver) -> dict:
     """Look up a collection's missing titles; grab some if asked. Returns what the state keeps:
     {placeholders: [items for placeholders.py], grabbed: {key: time}, notes}"""
+    from .collections import year_ok  # late: collections imports this module
     m = defaults(col.get("missing"))
     out = {"placeholders": [], "grabbed": dict(state.get("grabbed") or {})}
     if not (m["placeholders"] or m["grab"]):
@@ -224,6 +225,8 @@ def handle(cfg: dict, col: dict, missing: list[dict], state: dict, dry: bool, sa
             continue
         if not e.get("language") and got.get("language") and not languages.allowed(col, got["language"]):
             continue  # the list didn't say, Radarr/Sonarr did: not a language this collection wants
+        if not e.get("year") and year_ok(col, got.get("year")) is False:
+            continue  # the same for the release year
         key = f"{got['kind']}:{got['id']}"
         failed = False
         if left and not got.get("in_arr") and key not in out["grabbed"]:
