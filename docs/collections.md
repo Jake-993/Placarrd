@@ -1,6 +1,6 @@
 # Collections
 
-Placarrd can also keep **server collections** on Silo up to date. Open **Collections** and press **+ New collection**: a short wizard asks one question at a time, starting with what kind of collection it is, and each answer decides the next question. When it's created, the edit screen shows every setting as numbered steps in the same order (where the titles come from, which of them go in, what happens to titles you don't have, the order and limit, where it shows on Silo, when it shows, and its poster). Press **Sync to Silo** to send it now; collections also sync on every scheduled run.
+Placarrd can also keep **server collections** on Silo up to date. Open **Collections** and press **+ New collection**: a short wizard asks one question at a time, starting with what kind of collection it is, and each answer decides the next question. When it's created, the edit screen shows every setting in numbered sections, in the same order: the collection and where its titles come from, its rules, filters (language, genres, release year), what happens to titles you don't have, the order and limit, where and when it shows on Silo, and its poster. Each section folds shut with a click and then shows a one-line summary of its settings; the editor remembers which ones you keep shut. Press **Sync to Silo** to send it now; collections also sync on every scheduled run.
 
 ![Collections](../screens/collections.png)
 

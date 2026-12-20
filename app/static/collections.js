@@ -228,6 +228,65 @@ function libraryPicker(col) {
     } }), l.name)),
     h("p", { class: "helptext" }, set.size ? "Only titles from these libraries." : col.kind === "list" ? "None ticked: every library that suits it." : "None ticked: whichever libraries its titles are in."));
 }
+/* Sections fold open and shut; the ones kept shut are remembered in this browser. */
+C.shut = new Set((() => { try { return JSON.parse(localStorage.getItem("placarrd.colShut") || "[]"); } catch { return []; } })());
+function colSection(key, n, title, ask, summary, ...kids) {
+  const shut = C.shut.has(key);
+  const toggle = () => {
+    if (C.shut.has(key)) C.shut.delete(key); else C.shut.add(key);
+    try { localStorage.setItem("placarrd.colShut", JSON.stringify([...C.shut])); } catch {}
+    drawColEditor();
+  };
+  return h("section", { class: "insp-sec step col-sec" + (shut ? " shut" : ""), "data-sec": key },
+    h("button", { type: "button", class: "col-sec-head", "aria-expanded": String(!shut), onclick: toggle },
+      h("span", { class: "step-n" }, String(n)), h("span", { class: "col-sec-title" }, title),
+      h("span", { class: "col-sec-sum" }, shut ? summary : ask), h("span", { class: "chev", "aria-hidden": "true" })),
+    shut ? null : h("div", { class: "col-sec-body" }, ...kids));
+}
+const colRow = (label, ...kids) => h("div", { class: "row" }, h("label", {}, label), ...kids);
+const colSub = (text) => h("div", { class: "col-sub" }, text);
+const APPLIES = { movie: "Movies", series: "Shows", both: "Movies and shows" };
+
+/* one-line summaries shown on a folded section */
+function sumSource(col) {
+  if (col.kind === "rules") return "Picked from your library with rules";
+  const L = col.list;
+  const every = (L.hours || 24) === 1 ? "every hour" : L.hours === 168 ? "every week" : `every ${L.hours || 24} hours`;
+  if (L.provider === "tmdb") return `TMDB · ${TMDB_PRESETS[L.preset] || L.preset} · ${every}`;
+  if (IMPORTED.includes(L.provider)) return `${L.provider === "mdblist" ? "MDBList" : "TMDB"} list · ${every}`;
+  const pm = provMeta(L.provider);
+  return `${pm.name} · ${pm.presets?.[L.preset] || L.preset} · ${every}`;
+}
+function sumRules(col) {
+  const n = col.conditions.filter((c) => c.field).length;
+  return `${APPLIES[col.applies]} · ${n ? `${col.match === "any" ? "any" : "all"} of ${n} condition${n === 1 ? "" : "s"}` : "no conditions yet"}`;
+}
+function sumFilters(col) {
+  const names = S.meta.languages || {};
+  const langs = (col.languages || []).map((c) => names[c] || c);
+  const g = col.genres || {}, inc = (g.include || []).length, exc = (g.exclude || []).length;
+  const lo = yearOf(col.years?.from), hi = yearOf(col.years?.to);
+  return [readByUs(col) ? APPLIES[col.applies] : null,
+    langs.length ? `${col.languages_mode === "not" ? "not " : ""}${langs.slice(0, 2).join(", ")}${langs.length > 2 ? ` +${langs.length - 2}` : ""}` : "any language",
+    inc || exc ? [inc ? `${inc} genre${inc === 1 ? "" : "s"}` : "", exc ? `${exc} left out` : ""].filter(Boolean).join(", ") : "any genre",
+    lo || hi ? (lo && hi ? `${lo} to ${hi}` : lo ? `${lo} onwards` : `up to ${hi}`) : "any year"].filter(Boolean).join(" · ");
+}
+function sumOrder(col) {
+  const lim = +col.limit ? `up to ${col.limit}` : "no limit";
+  if (col.kind === "list" && !readByUs(col)) return lim;
+  const f = col.sort?.field || "";
+  let by;
+  if (col.kind === "list") by = (LIST_ORDERS.find(([fl, d]) => fl === f && (fl === "" || fl === "random" || d === col.sort.dir)) || [, , `By ${fieldMeta(f)?.label || f}`])[2];
+  else by = !f ? "Title (A to Z)" : f === "random" ? "Random" : `${fieldMeta(f)?.label || f}, ${col.sort.dir === "desc" ? "highest" : "lowest"} first`;
+  return `${by} · ${lim}`;
+}
+function sumSilo(col) {
+  const R = col.rows || {}, W_ = col.window || {};
+  const where = [col.show_in_tab ? "Collections tab" : null, !perUser(col) && R.home ? "Home row" : null,
+    !perUser(col) && R.library_pages ? "library rows" : null].filter(Boolean).join(", ") || "Hidden";
+  return `${where} · ${W_.mode === "dates" ? "between dates" : W_.mode === "weekdays" ? "certain days" : "always"}`;
+}
+
 function drawColEditor() {
   const box = $("#colEditor");
   box.innerHTML = "";
@@ -239,23 +298,23 @@ function drawColEditor() {
   }
   C.id = col.id;
   const st = C.status[col.id] || {};
-  // The editor reads top to bottom as numbered questions: each answer decides what the next one asks.
+  // Sections read top to bottom as numbered questions: each answer decides what the next one asks.
   let n = 0;
-  const step = (title, ask, ...kids) => h("div", { class: "insp-sec step" },
-    h("div", { class: "insp-title" }, h("span", { class: "step-n" }, String(++n)), title), ask ? h("p", { class: "step-ask" }, ask) : null, ...kids);
   const tick = (obj, key, label, help) => h("label", { class: "check", title: help || "" },
     h("input", { type: "checkbox", checked: !!obj[key], onchange: (e) => { obj[key] = e.target.checked; markDirty(); drawCollections(); } }), label);
-  const keep = (after) => h("div", { class: "row" }, h("label", {}, "Limit titles"), colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }), h("span", { class: "why" }, after));
-  const forSeg = () => h("div", { class: "row" }, h("label", {}, "For"), colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]]));
+  const limitRow = (after) => colRow("Limit", colInput(col, "limit", { type: "number", min: 0, step: 1, class: "num-in" }), h("span", { class: "why" }, after));
+  const forRow = () => colRow("For", colSeg(col, "applies", [["movie", "Movies"], ["series", "Shows"], ["both", "Both"]]));
 
-  box.append(sec("Collection",
-    h("div", { class: "row" }, h("label", {}, "Name"), colInput(col, "name")),
-    h("div", { class: "row" }, h("label", {}, "About"), colInput(col, "description", { placeholder: "Optional. Shown on Silo." })),
-    perUser(col) ? h("p", { class: "helptext" }, "Each person gets their own collection, named from this one. Put {user} in the name where their name goes, for example “{user}'s requests”.") : null,
-    clashBox(col) || (st.error ? h("p", { class: "warn", style: "margin-top:10px" }, `Last sync: ${st.error}`) : null)));
+  // Problems stay in view whichever sections are folded.
+  const problem = clashBox(col) || (st.error ? h("p", { class: "warn" }, `Last sync: ${st.error}`) : null);
+  if (problem) box.append(h("div", { class: "col-alert" }, problem));
 
-  // 1. Where the titles come from
-  const src = [h("div", { class: "row" }, h("label", {}, "From"), colSeg(col, "kind", [["rules", "Pick with rules"], ["list", "Follow a list"]]))];
+  // 1. The collection and where its titles come from
+  const src = [
+    colRow("Name", colInput(col, "name")),
+    colRow("About", colInput(col, "description", { placeholder: "Optional. Shown on Silo." })),
+    perUser(col) ? h("p", { class: "helptext in" }, "Each person gets their own collection, named from this one. Put {user} in the name where their name goes, for example “{user}'s requests”.") : null,
+    colRow("Titles", colSeg(col, "kind", [["rules", "Pick with rules"], ["list", "Follow a list"]]))];
   if (col.kind === "list") {
     const L = col.list;
     const prov = h("select", {}, LIST_SOURCES.map(([v, t]) => h("option", { value: v, selected: L.provider === v }, t)));
@@ -265,21 +324,21 @@ function drawColEditor() {
       if (!pre.includes(L.preset)) L.preset = pre[0] || "";
       markDirty(); drawCollections();
     };
-    src.push(h("div", { class: "row" }, h("label", {}, "Source"), prov));
+    src.push(colRow("Source", prov));
     const presetSel = (presets, label) => {
       const pre = h("select", {}, Object.entries(presets).map(([v, t]) => h("option", { value: v, selected: L.preset === v }, t)));
       pre.onchange = () => { L.preset = pre.value; markDirty(); drawCollections(); };
-      return h("div", { class: "row" }, h("label", {}, label), pre);
+      return colRow(label, pre);
     };
     if (L.provider === "tmdb") {
       src.push(presetSel(TMDB_PRESETS, "Chart"));
       if (L.preset === "trending") {
-        src.push(h("div", { class: "row" }, h("label", {}, "Show"), colSeg(col, "media_type", [["all", "Both"], ["movie", "Movies"], ["tv", "Shows"]], "list")));
-        src.push(h("div", { class: "row" }, h("label", {}, "Period"), colSeg(col, "time_window", [["day", "Today"], ["week", "This week"]], "list")));
+        src.push(colRow("Show", colSeg(col, "media_type", [["all", "Both"], ["movie", "Movies"], ["tv", "Shows"]], "list")));
+        src.push(colRow("Period", colSeg(col, "time_window", [["day", "Today"], ["week", "This week"]], "list")));
       }
     } else if (IMPORTED.includes(L.provider)) {
-      src.push(h("div", { class: "row" }, h("label", {}, "Link"), colInput(L, "url", { placeholder: L.provider === "mdblist" ? "https://mdblist.com/lists/…" : "https://www.themoviedb.org/list/…" })));
-      if (L.provider === "mdblist") src.push(h("p", { class: "helptext" }, "Public lists need no key. For private lists, add your own MDBList API key in Silo under Admin → Integrations → Providers."));
+      src.push(colRow("Link", colInput(L, "url", { placeholder: L.provider === "mdblist" ? "https://mdblist.com/lists/…" : "https://www.themoviedb.org/list/…" })));
+      if (L.provider === "mdblist") src.push(h("p", { class: "helptext in" }, "Public lists need no key. For private lists, add your own MDBList API key in Silo under Admin → Integrations → Providers."));
     } else {
       const pm = provMeta(L.provider);
       const need = S.meta.sources.find((x) => x.key === pm.needs);
@@ -290,77 +349,80 @@ function drawColEditor() {
       if (L.preset === "list") {
         const ph = { trakt: "https://trakt.tv/users/name/lists/list-name", imdb: "https://www.imdb.com/list/ls012345678/",
           letterboxd: "https://letterboxd.com/name/list/list-name/" }[L.provider];
-        src.push(h("div", { class: "row" }, h("label", {}, "Link"), colInput(L, "url", { placeholder: ph }, true)));
-        src.push(h("p", { class: "helptext" }, L.provider === "letterboxd" ? "Public lists and watchlists. Letterboxd only has movies."
+        src.push(colRow("Link", colInput(L, "url", { placeholder: ph }, true)));
+        src.push(h("p", { class: "helptext in" }, L.provider === "letterboxd" ? "Public lists and watchlists. Letterboxd only has movies."
           : L.provider === "imdb" ? "Public lists and watchlists (/user/ur…/watchlist)." : "Public lists, official lists and watchlists."));
       }
       if (L.provider === "seerr") {
         const sts = h("select", {}, Object.entries(S.meta.lists?.seerr_status || {}).map(([v, t]) => h("option", { value: v, selected: L.status === v }, t)));
         sts.onchange = () => { L.status = sts.value; markDirty(); drawCollections(); };
-        src.push(h("div", { class: "row" }, h("label", {}, "Requests"), sts));
+        src.push(colRow("Requests", sts));
       }
     }
     src.push(...listEvery(col));
-    src.push(h("p", { class: "helptext" }, readByUs(col) ? "Placarrd reads the list that often and updates the collection on Silo. Today, on the right, shows exactly what goes in."
+    src.push(h("p", { class: "helptext in" }, readByUs(col) ? "Placarrd reads the list that often and updates the collection on Silo. Today shows exactly what goes in."
       : "Silo reads this list itself that often and shows the titles you already have, in the list's order. Changing the source or libraries makes Silo import it again."));
   }
-  box.append(step("Titles", "Where do the titles come from?", ...src));
+  box.append(colSection("source", ++n, "Collection", "What is it, and where do its titles come from?", `${col.name} · ${sumSource(col)}`, ...src));
 
-  // 2. Which of them go in
+  // 2. Which titles go in (rules)
   if (col.kind === "rules") {
     const noRules = !col.conditions.some((c) => c.field);
-    box.append(step("Which titles", "Which titles go in?",
-      forSeg(),
-      h("div", { class: "row" }, h("label", {}, "Match"), colSeg(col, "match", [["all", "All of these"], ["any", "Any of these"]])),
-      h("div", { style: "margin-top:10px" }, condList(col)),
+    box.append(colSection("rules", ++n, "Rules", "Which titles go in?", sumRules(col),
+      forRow(),
+      colRow("Match", colSeg(col, "match", [["all", "All of these"], ["any", "Any of these"]])),
+      h("div", { class: "cond-wrap" }, condList(col)),
       noRules ? h("p", { class: "warn" }, "Add at least one condition. A collection without rules stays empty.") : null,
-      h("button", { class: "btn ghost", style: "margin-top:10px;width:100%", onclick: () => { col.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawCollections(); } }, "Add a condition"),
-      languagePicker(col), genrePicker(col), yearPicker(col)));
-  } else if (readByUs(col)) {
-    box.append(step("Which titles", "Which of the list's titles go in?", forSeg(), languagePicker(col, col.list.provider), genrePicker(col, col.list.provider), yearPicker(col, col.list.provider)));
+      h("button", { class: "btn ghost add-cond", onclick: () => { col.conditions.push({ field: "", op: "lte", value: "" }); markDirty(); drawCollections(); } }, "Add a condition")));
   }
 
-  // 3. Titles you don't have (lists Placarrd reads)
-  if (readByUs(col)) box.append(missingSection(col, tick, step));
+  // 3. Narrowing it down: language, genres, years
+  if (col.kind === "rules" || readByUs(col)) {
+    const prov = col.kind === "list" ? col.list.provider : undefined;
+    box.append(colSection("filters", ++n, "Filters", readByUs(col) ? "Which of the list's titles go in?" : "Narrow it down by language, genre or year?", sumFilters(col),
+      readByUs(col) ? forRow() : null, ...colFilters(col, prov)));
+  }
 
-  // 4. Order and size
+  // 4. Titles you don't have (lists Placarrd reads)
+  if (readByUs(col)) box.append(missingSection(col, tick, (title, ask, summary, ...kids) => colSection("missing", ++n, title, ask, summary, ...kids)));
+
+  // 5. Order and size
   if (col.kind === "rules") {
-    box.append(step("Order", "In what order, and how many?",
-      h("div", { class: "row" }, h("label", {}, "Sort by"), sortOptions(col)),
-      col.sort.field && col.sort.field !== "random" ? h("div", { class: "row" }, h("label", {}, ""), colSeg(col, "dir", [["asc", "Lowest first"], ["desc", "Highest first"]], "sort")) : null,
-      keep("0 for no limit"),
-      h("p", { class: "helptext" }, "Titles with no value for the sort go last.")));
+    box.append(colSection("order", ++n, "Order", "In what order, and how many?", sumOrder(col),
+      colRow("Order", sortOptions(col)),
+      col.sort.field && col.sort.field !== "random" ? colRow("", colSeg(col, "dir", [["asc", "Lowest first"], ["desc", "Highest first"]], "sort")) : null,
+      limitRow("titles (0 for no limit)"),
+      h("p", { class: "helptext in" }, "Titles with no value for the order go last.")));
   } else {
-    box.append(step("Order", readByUs(col) ? "In what order, and how many?" : "How many?",
+    box.append(colSection("order", ++n, "Order", readByUs(col) ? "In what order, and how many?" : "How many titles?", sumOrder(col),
       readByUs(col) ? listOrder(col) : null,
-      keep(perUser(col) ? "each person (0 for no limit)" : "0 for no limit"),
-      readByUs(col) && col.missing?.placeholders ? h("p", { class: "helptext" }, "Placeholders count toward the limit.") : null));
+      limitRow(perUser(col) ? "titles each person (0 for no limit)" : "titles (0 for no limit)"),
+      readByUs(col) && col.missing?.placeholders ? h("p", { class: "helptext in" }, "Placeholders count toward the limit.") : null));
   }
 
-  // 5. Where it lives on Silo, and how it's shown
+  // 6. Where it lives on Silo, where it shows and when
   col.rows ||= { home: false, library_pages: false, hero: false, size: 20, title: "" };
   col.window ||= { mode: "always", ranges: [], days: [] };
   const R = col.rows;
-  const anyRow = R.home || R.library_pages;
-  box.append(step("On Silo", "Which libraries is it in, and where does it show?",
-    h("div", { class: "row" }, h("label", {}, "Libraries")), libraryPicker(col),
-    h("div", { style: "margin-top:10px;display:grid;gap:8px" },
-      tick(col, "show_in_tab", "Show on the library's Collections tab", "Off keeps it hidden on Silo, unless a row shows it."),
-      col.kind === "rules" || readByUs(col) ? tick(col, "hide_empty", "Hide it while nothing matches") : null,
+  const anyRow = !perUser(col) && (R.home || R.library_pages);
+  box.append(colSection("silo", ++n, "On Silo", "Which libraries, where does it show, and when?", sumSilo(col),
+    h("div", { class: "row tall" }, h("label", {}, "Libraries"), libraryPicker(col)),
+    h("div", { class: "row tall" }, h("label", {}, "Show on"), h("div", { class: "tick-col" },
+      tick(col, "show_in_tab", "The library's Collections tab", "Off keeps it hidden on Silo, unless a row shows it."),
       perUser(col) ? null : tick(R, "home", "A row on Home"),
-      perUser(col) ? null : tick(R, "library_pages", "A row on its library pages")),
-    !perUser(col) && anyRow ? h("div", { class: "sub-rows" },
-      tick(R, "hero", "Make it the hero banner at the top", "Silo has one hero banner per page, so this takes over from the current one."),
-      h("div", { class: "row", style: "margin-top:6px" }, h("label", {}, "Row name"), colInput(R, "title", { placeholder: col.name })),
-      h("div", { class: "row" }, h("label", {}, "Show"), colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, style: "width:90px" }), h("span", { class: "why" }, "titles in the row"))) : null,
-    h("p", { class: "helptext" }, perUser(col) ? "Collections made for each person show on the library's Collections tab. They don't get rows of their own."
-      : anyRow ? "Arrange where it sits among Silo's own rows in the Rows tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself.")));
-  box.append(step("When it shows", "Always, or only at certain times?", windowEditor(col)));
-  const poster = posterSection(col);
-  poster.classList.add("step");
-  const pt = poster.querySelector(".insp-title");
-  if (pt) { pt.prepend(h("span", { class: "step-n" }, String(++n))); pt.after(h("p", { class: "step-ask" }, "What poster does it get on Silo?")); }
-  box.append(poster);
+      perUser(col) ? null : tick(R, "library_pages", "A row on its library pages"),
+      col.kind === "rules" || readByUs(col) ? tick(col, "hide_empty", "Hide it while nothing matches") : null)),
+    anyRow ? h("div", { class: "col-group" },
+      colSub("Its row"),
+      colRow("Row name", colInput(R, "title", { placeholder: col.name })),
+      colRow("Row size", colInput(R, "size", { type: "number", min: 1, max: 500, step: 1, class: "num-in" }), h("span", { class: "why" }, "titles")),
+      h("div", { class: "tick-col in" }, tick(R, "hero", "Make it the hero banner at the top", "Silo has one hero banner per page, so this takes over from the current one."))) : null,
+    h("p", { class: "helptext in" }, perUser(col) ? "Collections made for each person show on the library's Collections tab. They don't get rows of their own."
+      : anyRow ? "Arrange where it sits among Silo's own rows in the Rows on Silo tab, after a sync." : "Everyone sees Home rows; each profile can still hide or move them for itself."),
+    h("div", { class: "col-group" }, ...windowEditor(col))));
+
+  // 7. Poster
+  box.append(posterSection(col, (title, ask, summary, ...kids) => colSection("poster", ++n, title, ask, summary, ...kids)));
 }
 function clashBox(col) {
   if (perUser(col)) return null;
@@ -383,7 +445,7 @@ function clashBox(col) {
     h("p", { class: "helptext" }, "Using it lets Placarrd replace its titles, name and poster on every sync. You're only asked once: after that, automatic runs carry on by themselves."));
 }
 /* ---- the collection's poster on Silo: generated, uploaded, or Silo's own */
-function posterSection(col) {
+function posterSection(col, wrap) {
   col.poster ||= "auto";
   const name = (col.name || "Collection").replace("{user}", "Someone");
   const bust = C.posterBust?.[col.id] || "";
@@ -408,8 +470,8 @@ function posterSection(col) {
   const help = col.poster === "auto" ? "A Placarrd poster with the collection's name, in a colour picked from the name. It follows renames."
     : col.poster === "custom" ? "Your image, cropped to 2:3. JPEG, PNG or WebP up to 10 MB."
     : "Silo's own poster, made from the titles in it.";
-  return sec("Poster",
-    h("div", { class: "row" }, h("label", {}, "Poster"), colSeg(col, "poster", [["auto", "Placarrd"], ["custom", "Your own"], ["silo", "Silo's"]])),
+  return wrap("Poster", "What poster does it get on Silo?", { auto: "Placarrd's, with its name", custom: "Your own image", silo: "Silo's own" }[col.poster] || "",
+    colRow("Poster", colSeg(col, "poster", [["auto", "Placarrd"], ["custom", "Your own"], ["silo", "Silo's"]])),
     h("div", { class: "poster-pick" }, img, h("div", {},
       h("p", { class: "helptext", style: "margin-top:0" }, help + (perUser(col) ? " Each person's collection gets its own name on it." : "")),
       col.poster === "custom" ? h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
@@ -449,7 +511,7 @@ function chipInput({ id, picked, options, counts = {}, placeholder, onChange }) 
     } });
   return h("div", { class: "lang-pick" }, chips, h("div", { class: "lang-search" }, input, menu));
 }
-function genrePicker(col, provider) {
+function genrePicker(col) {
   col.genres = { include: [], exclude: [], ...(col.genres || {}) };
   const counts = {};
   for (const r of S.library || []) {
@@ -459,13 +521,20 @@ function genrePicker(col, provider) {
   const options = Object.keys(counts);
   const box = (key, placeholder) => chipInput({ id: `genre-${key}`, picked: col.genres[key], options, counts, placeholder,
     onChange: (list) => { col.genres[key] = list; markDirty(); drawCollections(); } });
-  const where = !provider ? "Silo's genres for each title." : provider === "trakt" || provider === "simkl"
-    ? "The genres the list gives each title, else Silo's." : "Silo's genres for each title.";
   const any = col.genres.include.length || col.genres.exclude.length;
-  return [h("div", { class: "row" }, h("label", {}, "Genres")),
-    h("div", { class: "genre-pair" }, h("span", { class: "why" }, "Only"), box("include", "Any genre")),
-    h("div", { class: "genre-pair" }, h("span", { class: "why" }, "Not"), box("exclude", "No genre left out")),
-    h("p", { class: "helptext" }, (any ? "Titles in at least one genre from the first box and none from the second. " : "Every genre for now. ") + where + " Titles with no genre data are kept.")];
+  return [h("div", { class: "row tall" }, h("label", {}, "Genres"), box("include", "Any genre")),
+    h("div", { class: "row tall" }, h("label", {}, "Leave out"), box("exclude", "No genre left out")),
+    any ? h("p", { class: "helptext in" }, "Titles in at least one genre from the first box and none from the second.") : null];
+}
+/* ---- where the filters read each title's language, genres and year, said once under all three */
+function filterNote(provider) {
+  const where = !provider ? "These use Silo's language, genres and year for each title (Radarr's or Sonarr's language if Silo has none)."
+    : provider === "trakt" || provider === "simkl" ? "These use what the list gives each title, else Silo's (or Radarr's or Sonarr's, for language)."
+    : "The year comes from the list; language and genres come from Silo (or Radarr or Sonarr, for language).";
+  return h("p", { class: "helptext in filter-note" }, `${where} Titles with no language, genre or year are kept.`);
+}
+function colFilters(col, provider) {
+  return [...languagePicker(col, provider), ...genrePicker(col, provider), ...yearPicker(col, provider), filterNote(provider)];
 }
 /* ---- release years: from and/or to, both included */
 function yearSaid(col) {
@@ -473,14 +542,13 @@ function yearSaid(col) {
   if (lo && hi) return lo === hi ? `Only titles released in ${lo}. ` : `Only titles released from ${lo} to ${hi}. `;
   if (lo) return `Only titles released in ${lo} or later. `;
   if (hi) return `Only titles released in ${hi} or earlier. `;
-  return "Any year for now. ";
+  return "";
 }
-function yearPicker(col, provider) {
+function yearPicker(col) {
   col.years = { from: null, to: null, ...(col.years || {}) };
   const now = new Date().getFullYear();
-  const help = h("p", { class: "helptext" });
-  const where = !provider ? "Silo's year for each title." : "The year the list gives each title, else Silo's.";
-  const paint = () => { help.textContent = yearSaid(col) + where + " Titles with no year are kept."; };
+  const help = h("p", { class: "helptext in" });
+  const paint = () => { help.textContent = yearSaid(col).trim(); };
   const box = (key, label) => {
     const x = h("input", { id: `year-${key}`, type: "number", inputmode: "numeric", min: 1870, max: 2200, step: 1, placeholder: "Any", "aria-label": label });
     x.value = col.years[key] ?? "";
@@ -494,9 +562,8 @@ function yearPicker(col, provider) {
   };
   const quick = (t, from, to) => h("button", { type: "button", class: "tool", onclick: () => { col.years = { from, to }; markDirty(); drawCollections(); } }, t);
   paint();
-  return [h("div", { class: "row" }, h("label", { class: "wide" }, "Release year")),
-    h("div", { class: "year-pair" }, h("span", { class: "why" }, "From"), box("from", "From year"), h("span", { class: "why" }, "to"), box("to", "To year")),
-    h("div", { class: "year-quick" }, quick("2000 onwards", 2000, null), quick(`${now} onwards`, now, null),
+  return [h("div", { class: "row" }, h("label", {}, "Released"), h("div", { class: "year-pair" }, box("from", "From year"), h("span", { class: "why" }, "to"), box("to", "To year"))),
+    h("div", { class: "year-quick in" }, quick("2000 onwards", 2000, null), quick(`${now} onwards`, now, null),
       quick("Before 2000", null, 1999), col.years.from || col.years.to ? quick("Any year", null, null) : null),
     help];
 }
@@ -529,7 +596,7 @@ function blockDialog(col, item) {
 const blockBtn = (col, item) => h("button", { class: "block-btn", type: "button", title: "Block this title", "aria-label": `Block ${item.title || "this title"}`,
   onclick: (e) => { e.stopPropagation(); blockDialog(col, item); } }, "Block");
 /* ---- original language: picked languages as chips, a search box to add more */
-function languagePicker(col, provider) {
+function languagePicker(col) {
   col.languages ||= [];
   col.languages_mode ||= "only";
   const names = S.meta.languages || {};
@@ -572,15 +639,11 @@ function languagePicker(col, provider) {
       else if (e.key === "Escape") { menu.classList.remove("open"); input.blur(); }
       else if (e.key === "Backspace" && !input.value && col.languages.length) set(col.languages.slice(0, -1));
     } });
-  const where = !provider ? "Silo's language for each title (or Radarr's or Sonarr's)."
-    : provider === "trakt" || provider === "simkl" ? "The language the list gives each title, else Silo's (or Radarr's or Sonarr's)."
-    : "This list doesn't say, so Silo's language for each title is used (or Radarr's or Sonarr's).";
-  const said = !col.languages.length ? "No languages picked: any language. "
-    : col.languages_mode === "not" ? "Leaves out titles whose original language is one of these. " : "Only titles whose original language is one of these. ";
-  return [h("div", { class: "row" }, h("label", {}, "Language"),
-      colSeg(col, "languages_mode", [["only", "Only these"], ["not", "Not these"]])),
-    h("div", { class: "lang-pick" }, chips, h("div", { class: "lang-search" }, input, menu)),
-    h("p", { class: "helptext" }, said + where)];
+  const said = !col.languages.length ? null : col.languages_mode === "not"
+    ? "Leaves out titles whose original language is one of these." : "Only titles whose original language is one of these.";
+  return [colRow("Language", colSeg(col, "languages_mode", [["only", "Only these"], ["not", "Not these"]])),
+    h("div", { class: "lang-pick in" }, chips, h("div", { class: "lang-search" }, input, menu)),
+    said ? h("p", { class: "helptext in" }, said) : null];
 }
 /* ---- how often a list is read again */
 const EVERY = [[1, "Every hour"], [3, "Every 3 hours"], [6, "Every 6 hours"], [12, "Every 12 hours"], [24, "Every 24 hours"], [168, "Every week"]];
@@ -601,7 +664,7 @@ function listEvery(col) {
     onchange: (e) => { L.hours = Math.max(1, Math.min(720, Math.round(+e.target.value) || 24)); e.target.value = L.hours; markDirty(); } }) : null;
   const runs = +(S.cfg.schedule?.every_hours || 0);
   const slow = readByUs(col) && runs && L.hours < runs
-    ? h("p", { class: "helptext" }, `Placarrd itself runs every ${runs} hours (Settings → Schedule), so this list is read at those runs. Press “Read the list again” to read it now.`) : null;
+    ? h("p", { class: "helptext in" }, `Placarrd itself runs every ${runs} hours (Settings → Schedule), so this list is read at those runs. Press “Read the list again” to read it now.`) : null;
   return [h("div", { class: "row" }, h("label", {}, readByUs(col) ? "Read it" : "Refresh"), sel, num, num ? h("span", { class: "why" }, "hours") : null), slow];
 }
 /* ---- the order a list collection's titles go in */
@@ -638,45 +701,45 @@ function arrPickers(M, app, name) {
     h("div", { class: "arr-picks" }, sel(`${app}_profile`, o.profiles.map((p) => [p.id, p.name]), "Quality"),
       sel(`${app}_root`, o.roots.map((r) => [r.path, r.path]), "Folder")));
 }
-function missingSection(col, tick, step) {
+function missingSection(col, tick, wrap) {
   const M = missingOf(col), mode = missingMode(M);
   const st = C.status[col.id] || {};
   const ph = S.cfg.sources.placeholders || {};
   const radarr = S.cfg.sources.radarr?.enabled, sonarr = S.cfg.sources.sonarr?.enabled;
   const wantsMovies = col.applies !== "series", wantsShows = col.applies !== "movie";
-  const num = (key, max, after) => [colInput(M, key, { type: "number", min: 1, max, step: 1, style: "width:90px" }), h("span", { class: "why" }, after)];
+  const num = (key, max, after) => [colInput(M, key, { type: "number", min: 1, max, step: 1, class: "num-in" }), h("span", { class: "why" }, after)];
   const labels = h("datalist", { id: "missingLabels" }, ["Not in library", "Request needed", "Missing", "Wanted", "Coming to the server"].map((t) => h("option", { value: t })));
   const phRows = () => [
     !ph.enabled ? h("p", { class: "warn" }, "Placeholders need Coming soon set up first. Until then only what's on Silo goes in. ",
       h("a", { href: "/settings/placeholders" }, "Set up Coming soon"), " (you can switch off its own movies and shows).") : null,
-    h("div", { class: "row" }, h("label", {}, "Label"), colInput(M, "label", { list: "missingLabels", placeholder: "Not in library" }, true), labels),
-    labelExample(M),
-    h("div", { class: "row" }, h("label", {}, "At most"), ...num("max_placeholders", 100, "placeholders")),
-    st.placeholders ? h("p", { class: "helptext" }, `${st.placeholders.length} at the last sync.`) : null];
+    colRow("Label", colInput(M, "label", { list: "missingLabels", placeholder: "Not in library" }, true), labels),
+    h("div", { class: "in" }, labelExample(M)),
+    colRow("At most", ...num("max_placeholders", 100, "placeholders")),
+    st.placeholders ? h("p", { class: "helptext in" }, `${st.placeholders.length} at the last sync.`) : null];
   const out = [
-    st.missing != null ? h("p", { class: "helptext", style: "margin-top:0" },
+    st.missing != null ? h("p", { class: "helptext" },
       `${st.missing} title${st.missing === 1 ? "" : "s"} on the list ${st.missing === 1 ? "isn't" : "aren't"} on Silo at the last sync.`) : null,
-    h("div", { class: "seg seg-wrap" }, [["leave", "Leave them out"], ["ph", "As placeholders"], ["grab", "Add to Radarr/Sonarr"]].map(([v, t]) =>
-      h("button", { class: mode === v ? "on" : "", onclick: () => setMissingMode(col, v) }, t))),
+    colRow("Do", h("div", { class: "seg seg-stack" }, [["leave", "Leave them out"], ["ph", "As placeholders"], ["grab", "Add to Radarr/Sonarr"]].map(([v, t]) =>
+      h("button", { class: mode === v ? "on" : "", onclick: () => setMissingMode(col, v) }, t)))),
   ];
-  if (mode === "leave") out.push(h("p", { class: "helptext" }, "Only the list's titles you already have go in. Today lists the rest under Not on Silo."));
-  if (mode === "ph") out.push(h("div", { class: "sub-rows" }, h("p", { class: "helptext", style: "margin-top:0" }, "They go in with their real poster and the label below, and turn into the real title when it arrives."), ...phRows()));
+  if (mode === "leave") out.push(h("p", { class: "helptext in" }, "Only the list's titles you already have go in. Today lists the rest under Not on Silo."));
+  if (mode === "ph") out.push(h("p", { class: "helptext in" }, "They go in with their real poster and the label below, and turn into the real title when it arrives."), ...phRows());
   if (mode === "grab") {
     const need = [wantsMovies && !radarr ? "Radarr" : null, wantsShows && !sonarr ? "Sonarr" : null].filter(Boolean);
     const n = Object.keys(st.grabbed || {}).length;
-    out.push(h("div", { class: "sub-rows" },
+    out.push(
       need.length ? h("p", { class: "warn" }, `${need.join(" and ")} ${need.length > 1 ? "aren't" : "isn't"} set up in Settings, so ${need.length > 1 ? "nothing is" : need[0] === "Radarr" ? "movies aren't" : "shows aren't"} added.`) : null,
       wantsMovies && radarr ? arrPickers(M, "radarr", "Radarr") : null,
       wantsShows && sonarr ? arrPickers(M, "sonarr", "Sonarr") : null,
-      h("div", { class: "row" }, h("label", {}, "At most"), ...num("max_per_run", 50, "added each run")),
-      h("div", { class: "tick-row" }, tick(M, "search", "Search for them straight away")),
-      h("p", { class: "helptext" }, "Only titles Radarr or Sonarr don't have already. Each is added once." + (n ? ` ${n} added so far.` : "")),
-      h("div", { class: "tick-row" }, tick(M, "placeholders", "Show a placeholder until each one arrives")),
-      M.placeholders ? h("div", { class: "sub-rows" },
-        M.search ? h("p", { class: "helptext", style: "margin-top:0" }, "Titles already out on digital (or aired, for shows) that get searched for skip the placeholder, since they should download soon. If one still isn't on Silo 6 hours later, it gets one.") : null,
-        ...phRows()) : null));
+      colRow("At most", ...num("max_per_run", 50, "added each run")),
+      h("div", { class: "in tick-col" }, tick(M, "search", "Search for them straight away"), tick(M, "placeholders", "Show a placeholder until each one arrives")),
+      h("p", { class: "helptext in" }, "Only titles Radarr or Sonarr don't have already. Each is added once." + (n ? ` ${n} added so far.` : "")));
+    if (M.placeholders) out.push(h("div", { class: "col-group" }, colSub("Placeholders"),
+      M.search ? h("p", { class: "helptext in" }, "Titles already out on digital (or aired, for shows) that get searched for skip the placeholder, since they should download soon. If one still isn't on Silo 6 hours later, it gets one.") : null,
+      ...phRows()));
   }
-  return step("Titles you don't have", "What happens to list titles that aren't on Silo?", ...out);
+  const said = { leave: "Left out", ph: `As placeholders labelled “${M.label || "Not in library"}”`, grab: `Added to Radarr/Sonarr${M.placeholders ? ", with placeholders" : ""}` }[mode];
+  return wrap("Titles you don't have", "What happens to titles that aren't on Silo?", said, ...out);
 }
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -690,21 +753,22 @@ function dayMonth(obj, key) {
 }
 function windowEditor(col) {
   const W_ = col.window;
-  const out = [h("div", { class: "row" }, h("label", {}, "Show it"), colSeg(col, "mode", [["always", "Always"], ["dates", "Between dates"], ["weekdays", "On certain days"]], "window"))];
+  const out = [colRow("When", h("div", { class: "seg seg-stack-phone" }, [["always", "Always"], ["dates", "Between dates"], ["weekdays", "On certain days"]].map(([v, t]) =>
+    h("button", { class: W_.mode === v ? "on" : "", onclick: () => { col.window.mode = v; markDirty(); drawCollections(); } }, t))))];
   if (W_.mode === "dates") {
     W_.ranges ||= [];
     if (!W_.ranges.length) W_.ranges.push({ start: "01-12", end: "31-12" });
     W_.ranges.forEach((r, i) => out.push(h("div", { class: "row" }, h("label", {}, i ? "or" : "From"), dayMonth(r, "start"), h("span", { class: "why" }, "to"), dayMonth(r, "end"),
       W_.ranges.length > 1 ? h("button", { class: "tool", onclick: () => { W_.ranges.splice(i, 1); markDirty(); drawCollections(); } }, "Remove") : null)));
-    out.push(h("button", { class: "btn ghost", style: "margin-top:8px", onclick: () => { W_.ranges.push({ start: "01-01", end: "07-01" }); markDirty(); drawCollections(); } }, "Add dates"));
-    out.push(h("p", { class: "helptext" }, "Every year. A range can run over New Year (20 Dec to 2 Jan)."));
+    out.push(h("div", { class: "in" }, h("button", { class: "tool add-dates", onclick: () => { W_.ranges.push({ start: "01-01", end: "07-01" }); markDirty(); drawCollections(); } }, "Add dates")));
+    out.push(h("p", { class: "helptext in" }, "Every year. A range can run over New Year (20 Dec to 2 Jan)."));
   }
   if (W_.mode === "weekdays") {
     const set = new Set(W_.days || []);
-    out.push(h("div", { class: "lib-checks" }, DAY_NAMES.map((n, i) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: set.has(i), onchange: (e) => {
+    out.push(h("div", { class: "lib-checks in" }, DAY_NAMES.map((n, i) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: set.has(i), onchange: (e) => {
       if (e.target.checked) set.add(i); else set.delete(i); W_.days = [...set].sort(); markDirty(); drawColRail(); } }), n))));
   }
-  if (W_.mode !== "always") out.push(h("p", { class: "helptext" }, "Outside these times the collection is hidden and its rows are switched off. Days follow the time zone in Settings."));
+  if (W_.mode !== "always") out.push(h("p", { class: "helptext in" }, "Outside these times the collection is hidden and its rows are switched off. Days follow the time zone in Settings."));
   return out;
 }
 function drawColPreview() {
@@ -1104,7 +1168,7 @@ function drawColWizard() {
     const prov = col.kind === "list" ? col.list.provider : undefined;
     body = [h("h1", {}, "Any languages, genres or years to keep or leave out?"),
       h("p", {}, "Optional. Narrow the collection down by the original language, the genres and the release year of each title. Leave them empty to take everything."),
-      languagePicker(col, prov), genrePicker(col, prov), yearPicker(col, prov)];
+      ...colFilters(col, prov)];
   } else if (id === "missing") {
     const M = missingOf(col), mode = missingMode(M);
     const ph = S.cfg.sources.placeholders || {};
@@ -1117,7 +1181,7 @@ function drawColWizard() {
     if (mode === "ph") {
       if (!ph.enabled) body.push(h("p", { class: "warn" }, "Placeholders need Coming soon set up first. Until then only what's on Silo goes in. ", h("a", { href: "/settings/placeholders" }, "Set up Coming soon")));
       body.push(colWizField("Label", colInput(M, "label", { placeholder: "Not in library" }, true)), labelExample(M),
-        colWizField("At most", colInput(M, "max_placeholders", { type: "number", min: 1, max: 100, step: 1, style: "width:90px" }), h("span", { class: "why" }, "placeholders")));
+        colWizField("At most", colInput(M, "max_placeholders", { type: "number", min: 1, max: 100, step: 1, class: "num-in" }), h("span", { class: "why" }, "placeholders")));
     }
   } else if (id === "arr") {
     const M = missingOf(col);
@@ -1129,7 +1193,7 @@ function drawColWizard() {
       need.length ? h("p", { class: "warn" }, `${need.join(" and ")} ${need.length > 1 ? "aren't" : "isn't"} set up in Settings yet, so ${need.length > 1 ? "nothing is" : need[0] === "Radarr" ? "movies aren't" : "shows aren't"} added until ${need.length > 1 ? "they are" : "it is"}.`) : null,
       wantsMovies && radarr ? arrPickers(M, "radarr", "Radarr") : null,
       wantsShows && sonarr ? arrPickers(M, "sonarr", "Sonarr") : null,
-      colWizField("At most", colInput(M, "max_per_run", { type: "number", min: 1, max: 50, step: 1, style: "width:90px" }), h("span", { class: "why" }, "added each run")),
+      colWizField("At most", colInput(M, "max_per_run", { type: "number", min: 1, max: 50, step: 1, class: "num-in" }), h("span", { class: "why" }, "added each run")),
       colTick(M, "search", "Search for them straight away", "Off adds them as monitored without searching."),
       colTick(M, "placeholders", "Show a placeholder until each one arrives", ""),
       M.placeholders ? h("div", { class: "sub-rows" },
@@ -1138,10 +1202,10 @@ function drawColWizard() {
   } else if (id === "order") {
     const rows = [];
     if (col.kind === "rules") {
-      rows.push(colWizField("Sort by", sortOptions(col)));
+      rows.push(colWizField("Order", sortOptions(col)));
       if (col.sort.field && col.sort.field !== "random") rows.push(colWizField("", colSeg(col, "dir", [["asc", "Lowest first"], ["desc", "Highest first"]], "sort")));
     } else if (readByUs(col)) rows.push(listOrder(col));
-    rows.push(colWizField("Limit titles", colInput(col, "limit", { type: "number", min: 0, step: 1, style: "width:90px" }), h("span", { class: "why" }, "0 for no limit")));
+    rows.push(colWizField("Limit", colInput(col, "limit", { type: "number", min: 0, step: 1, class: "num-in" }), h("span", { class: "why" }, "titles (0 for no limit)")));
     if (readByUs(col) && col.missing?.placeholders) rows.push(h("p", { class: "wiz-dim" }, "Placeholders count toward the limit."));
     body = [h("h1", {}, col.kind === "rules" || readByUs(col) ? "In what order, and how many?" : "How many titles?"),
       h("p", {}, col.kind === "rules" || readByUs(col) ? "The order the titles appear in on Silo, and the most it holds. With a limit, the first ones in this order are kept."
@@ -1151,11 +1215,12 @@ function drawColWizard() {
     body = [h("h1", {}, "Where should it show on Silo?"),
       h("p", {}, "Pick the libraries it belongs to, then where people see it."),
       h("div", { class: "wiz-lab" }, "Libraries"), libraryPicker(col),
-      h("div", { style: "margin-top:12px" },
-        colTick(col, "show_in_tab", "On the library's Collections tab", "Off keeps it hidden, unless a row shows it."),
-        perUser(col) ? null : colTick(R, "home", "As a row on Home"),
-        perUser(col) ? null : colTick(R, "library_pages", "As a row on its library pages"),
-        col.kind === "rules" || readByUs(col) ? colTick(col, "hide_empty", "Hide it while it's empty") : null),
+      h("div", { class: "wiz-lab", style: "margin-top:14px" }, "Show on"),
+      h("div", {},
+        colTick(col, "show_in_tab", "The library's Collections tab", "Off keeps it hidden, unless a row shows it."),
+        perUser(col) ? null : colTick(R, "home", "A row on Home"),
+        perUser(col) ? null : colTick(R, "library_pages", "A row on its library pages"),
+        col.kind === "rules" || readByUs(col) ? colTick(col, "hide_empty", "Hide it while nothing matches") : null),
       h("p", { class: "wiz-dim" }, "You can make it the hero banner, rename its row, or only show it on certain dates on the edit screen.")];
   } else if (id === "finish") {
     if (!W.named) { col.name = wizDefaultName(col); W.named = true; }
