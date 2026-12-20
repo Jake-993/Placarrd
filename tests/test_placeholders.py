@@ -191,7 +191,7 @@ def test_trailer_failure_keeps_the_stock_clip(env, monkeypatch):
     cfg, movies, _, arr, _ = env
     cfg["sources"]["placeholders"]["trailers"] = True
     arr["movie"][0]["youTubeTrailerId"] = "abc"
-    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest: "Sign in to confirm you're not a bot")
+    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest, q: ("Sign in to confirm you're not a bot", None))
     said = []
     ph.sync(cfg, say=said.append)
     vid = movies / "Soon Part 2 (2027) {tmdb-11}" / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4"
@@ -205,15 +205,106 @@ def test_trailer_used_when_downloaded(env, monkeypatch):
     arr["movie"][0]["youTubeTrailerId"] = "abc"
     got = []
 
-    def fake(vid, dest):
-        got.append(vid)
+    def fake(vid, dest, q):
+        got.append((vid, q))
         dest.write_bytes(b"x" * 60000)
-        return None
+        return None, 720
     monkeypatch.setattr(ph, "fetch_trailer", fake)
     c = ph.sync(cfg)
-    assert got == ["abc"] and c["trailers"] == 1
+    assert got == [("abc", "720p")] and c["trailers"] == 1   # 720p unless set otherwise
     ph.sync(cfg)
-    assert got == ["abc"]  # not fetched again
+    assert got == [("abc", "720p")]  # not fetched again
+    assert ph.load_state()["movie:11"]["trailer_state"]["height"] == 720
+
+
+def test_changing_trailer_quality_swaps_existing_trailers(env, monkeypatch):
+    cfg, movies, _, arr, _ = env
+    c = cfg["sources"]["placeholders"]
+    c["trailers"] = True
+    arr["movie"][0]["youTubeTrailerId"] = "abc"
+    vid = movies / "Soon Part 2 (2027) {tmdb-11}" / "Soon Part 2 (2027) {tmdb-11} {edition-Coming Soon}.mp4"
+    got, result = [], [None]
+
+    def fake(v, dest, q):
+        got.append(q)
+        if result[0]:
+            return result[0], None
+        dest.write_bytes(q.encode() * 30000)
+        return None, int(q[:-1])
+    monkeypatch.setattr(ph, "fetch_trailer", fake)
+    ph.sync(cfg)
+    c["trailer_quality"] = "1080p"
+    ph.sync(cfg)
+    assert got == ["720p", "1080p"] and vid.read_bytes().startswith(b"1080p")
+    # a failed swap keeps the trailer that's there and waits a day before trying again
+    c["trailer_quality"] = "480p"
+    result[0] = "blocked"
+    said = []
+    ph.sync(cfg, say=said.append)
+    ph.sync(cfg)
+    assert got == ["720p", "1080p", "480p"] and vid.read_bytes().startswith(b"1080p")
+    assert any("kept the 1080p trailer for Soon: Part 2: blocked" in s for s in said), said
+    tr = ph.load_state()["movie:11"]["trailer_state"]
+    assert tr["state"] == "done" and tr["quality"] == "1080p" and tr["want"] == "480p"
+
+
+def test_trailers_from_before_the_setting_count_as_360p(env, monkeypatch):
+    cfg, _, _, arr, _ = env
+    cfg["sources"]["placeholders"].update(trailers=True, trailer_quality="360p")
+    arr["movie"][0]["youTubeTrailerId"] = "abc"
+    ph.sync(cfg)   # no trailer fetched yet: make the folder, then pretend an old run got the trailer
+    st = ph.load_state()
+    st["movie:11"]["trailer_state"] = {"state": "done", "tried": 0}
+    ph.save_state(st)
+    tries = []
+    monkeypatch.setattr(ph, "fetch_trailer", lambda v, d, q: tries.append(q) or ("x", None))
+    ph.sync(cfg)
+    assert tries == []
+
+
+def test_trailer_quality_setting():
+    assert ph.trailer_quality({}) == "720p"
+    assert ph.trailer_quality({"trailer_quality": "1080P"}) == "1080p"
+    assert ph.trailer_quality({"trailer_quality": "8k"}) == "720p"
+    assert sources.default_source_settings()["placeholders"]["trailer_quality"] == "720p"
+
+
+def test_trailer_formats():
+    # 360p is YouTube's one-file MP4; bigger sizes join separate video and audio, so they need ffmpeg
+    assert ph.trailer_format("360p", "/ff")["format"].startswith("18/")
+    f = ph.trailer_format("1080p", "/ff")
+    assert f["format"] == "bv*+ba/b" and f["format_sort"][0] == "res:1080" and f["merge_output_format"] == "mp4"
+    assert ph.trailer_format("best", "/ff")["format_sort"][0] == "res"
+    no_ff = ph.trailer_format("1080p", None)
+    assert "+" not in no_ff["format"] and "merge_output_format" not in no_ff
+
+
+def test_trailer_format_picks_the_nearest_size():
+    yt_dlp = pytest.importorskip("yt_dlp")
+
+    def F(i, hgt, v, a, ext):
+        return {"format_id": i, "height": hgt, "width": hgt and hgt * 16 // 9, "vcodec": v, "acodec": a, "ext": ext,
+                "url": "https://x", "protocol": "https"}
+    audio = [F("140", None, "none", "mp4a.40.2", "m4a"), F("251", None, "none", "opus", "webm")]
+    video = [F("18", 360, "avc1", "mp4a.40.2", "mp4"), F("135", 480, "avc1", "none", "mp4"), F("244", 480, "vp9", "none", "webm"),
+             F("136", 720, "avc1", "none", "mp4"), F("247", 720, "vp9", "none", "webm"), F("137", 1080, "avc1", "none", "mp4"),
+             F("313", 2160, "vp9", "none", "webm")]
+
+    def pick(q, formats):
+        o = ph.trailer_format(q, "/ff")
+        o.pop("ffmpeg_location", None)
+        y = yt_dlp.YoutubeDL({"quiet": True, **o})
+        info = {"formats": [dict(f) for f in formats]}
+        y.sort_formats(info)
+        sel = y.build_format_selector(o["format"])
+        return [r["format_id"] for r in sel({"formats": info["formats"], "has_merged_format": False, "incomplete_formats": False})]
+    assert pick("360p", audio + video) == ["18"]
+    assert pick("480p", audio + video) == ["135+140"]     # H.264 and AAC at the same size
+    assert pick("720p", audio + video) == ["136+140"]
+    assert pick("1080p", audio + video) == ["137+140"]
+    assert pick("best", audio + video) == ["313+140"]
+    big = audio + [f for f in video if (f["height"] or 0) >= 720]
+    assert pick("480p", big) == ["136+140"]              # nothing that small: the next size up
 
 
 def test_failed_trailers_retry_after_a_ytdlp_update(env, monkeypatch):
@@ -221,7 +312,7 @@ def test_failed_trailers_retry_after_a_ytdlp_update(env, monkeypatch):
     cfg["sources"]["placeholders"]["trailers"] = True
     arr["movie"][0]["youTubeTrailerId"] = "abc"
     tries = []
-    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest: tries.append(vid) or "blocked")
+    monkeypatch.setattr(ph, "fetch_trailer", lambda vid, dest, q: tries.append(vid) or ("blocked", None))
     monkeypatch.setattr(ph, "ytdlp_version", lambda: "2026.01.01")
     ph.sync(cfg)
     ph.sync(cfg)
@@ -330,3 +421,32 @@ def test_clear_plays_retries_after_failure(tmp_path, monkeypatch):
     silo.asked.clear()
     ph.clear_plays(silo, rows)
     assert silo.asked == [("m1", False, None)]  # watermark didn't move past the failed play
+
+
+def test_fetch_trailer_keeps_the_joined_file_and_tidies_up(tmp_path, monkeypatch):
+    pytest.importorskip("yt_dlp")
+    import yt_dlp
+    dest = tmp_path / "Soon {edition-Coming Soon}.mp4"
+    dest.write_bytes(b"stock")
+    seen = {}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            seen.update(opts)
+            self.base = opts["outtmpl"].replace(".%(ext)s", "")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            Path(self.base + ".f137.mp4.part").write_bytes(b"p")
+            Path(self.base + ".mp4").write_bytes(b"t" * 60000)
+            return {"height": 1080}
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(ph, "find_ffmpeg", lambda: "/usr/bin/ffmpeg")
+    assert ph.fetch_trailer("abc", dest, "1080p") == (None, 1080)
+    assert dest.read_bytes() == b"t" * 60000 and sorted(p.name for p in tmp_path.iterdir()) == [dest.name]
+    assert seen["format_sort"][0] == "res:1080" and seen["ffmpeg_location"] == "/usr/bin/ffmpeg"

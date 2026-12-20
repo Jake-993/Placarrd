@@ -132,6 +132,9 @@ def _validate(cfg) -> dict:
     for key in ("silo", "sources", "schedule", "webhooks", "updates"):
         if key in cfg and not isinstance(cfg[key], dict):
             raise HTTPException(400, f"“{key}” must be an object")
+    phc = (cfg.get("sources") or {}).get("placeholders")
+    if isinstance(phc, dict) and phc.get("trailer_quality") not in (None, *placeholders.TRAILER_QUALITIES):
+        raise HTTPException(400, f"trailer_quality must be one of {', '.join(placeholders.TRAILER_QUALITIES)}")
     return cfg
 
 

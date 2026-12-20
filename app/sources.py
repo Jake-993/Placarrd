@@ -170,7 +170,12 @@ SOURCES = [
                   ("include_cinema", "Movies: also count cinema release dates (normally digital only)", "bool", False),
                   ("include_released", "Also titles already out but not downloaded yet", "bool", False),
                   ("trailers", "Use the real trailer when it can be downloaded (YouTube)", "bool", False),
-                  ("instant_unwatch", "Clear a placeholder's watched mark and resume point as soon as a play ends", "bool", True)]},
+                  ("trailer_quality", "Trailer quality", "choice", "720p"),
+                  ("instant_unwatch", "Clear a placeholder's watched mark and resume point as soon as a play ends", "bool", True)],
+     "choices": {"trailer_quality": [["360p", "360p (smallest)"], ["480p", "480p"], ["720p", "720p"],
+                                     ["1080p", "1080p"], ["best", "Best available (can be 4K)"]]},
+     "hints": {"trailer_quality": "The nearest size YouTube has is used when a trailer doesn't come in this one. "
+                                  "Trailers already downloaded are swapped for the new size a few at a time."}},
 ]
 KEEP_DEFAULT = {"window", "base_url", "movies_dir", "tv_dir"}  # text settings that start filled in
 

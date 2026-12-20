@@ -1775,12 +1775,16 @@ async function poll() {
    key is its address (/settings/<key>). group puts it under a heading in the sidebar; a new
    group appears in GROUP_ORDER's place, or at the end. Each section is a card() of field() rows. */
 const GROUP_ORDER = ["General", "Connections", "Automation", "System"];
-function field(obj, key, lab, type = "text", hint) {
+function field(obj, key, lab, type = "text", hint, choices) {
   let i;
   if (type === "bool") {
     const box = h("input", { type: "checkbox", checked: !!obj[key] });
     box.onchange = () => { obj[key] = box.checked; markDirty(); };
     i = h("span", {}, box);
+  } else if (type === "choice") {
+    // choices: [[value, label], ...]
+    i = h("select", { onchange: (e) => { obj[key] = e.target.value; markDirty(); } },
+      (choices || []).map(([v, t]) => h("option", { value: v, selected: v === obj[key] }, t)));
   } else {
     i = h("input", { type: type === "secret" ? "password" : type, value: obj[key] ?? "", autocomplete: "off", spellcheck: "false" });
     i.addEventListener("input", () => { obj[key] = type === "number" ? Number(i.value) : i.value; markDirty(); });
@@ -1811,7 +1815,7 @@ function card(title, opts = {}, ...rows) {
 function sourceSections(s) {
   const conf = S.cfg.sources[s.key] ||= { enabled: false };
   return [card(s.name, { toggle: [conf, "enabled"] },
-    s.settings.map(([k, lab, t]) => field(conf, k, lab, t)),
+    s.settings.map(([k, lab, t]) => field(conf, k, lab, t, s.hints?.[k], s.choices?.[k])),
     s.key === "placeholders" ? liveHint() : null,
     s.help ? note(s.help) : null,
     testBtn(s.key)),
@@ -2441,13 +2445,17 @@ async function wizTest(key) {
   W.results[key] = r;
   return r;
 }
-function wizField(obj, key, lab, type, hint) {
+function wizField(obj, key, lab, type, hint, choices) {
   // same as Settings, minus the "unsaved changes" flag
   let i;
   if (type === "bool") {
     i = h("input", { type: "checkbox", checked: !!obj[key] });
     i.onchange = () => { obj[key] = i.checked; };
     return h("label", { class: "wiz-check" }, i, lab);
+  }
+  if (type === "choice") {
+    i = h("select", { onchange: (e) => { obj[key] = e.target.value; } }, (choices || []).map(([v, t]) => h("option", { value: v, selected: v === obj[key] }, t)));
+    return h("label", { class: "wiz-field" }, h("span", {}, lab), i);
   }
   i = h("input", { type: type === "secret" ? "password" : type, value: obj[key] ?? "", autocomplete: "off", spellcheck: "false", placeholder: hint || "" });
   i.addEventListener("input", () => { obj[key] = type === "number" ? Number(i.value) : i.value; });
@@ -2523,7 +2531,7 @@ function drawWizard() {
     const n = W.picked.indexOf(id) + 1;
     body = [h("div", { class: "wiz-kicker" }, `Service ${n} of ${W.picked.length}`), h("h1", {}, srcMeta.name),
       h("p", {}, srcMeta.about),
-      srcMeta.settings.map(([k, lab, t, d]) => wizField(conf, k, lab, t, t === "text" && k === "url" ? d : "")),
+      srcMeta.settings.map(([k, lab, t, d]) => wizField(conf, k, lab, t, t === "text" && k === "url" ? d : "", srcMeta.choices?.[k])),
       srcMeta.help ? h("p", { class: "wiz-dim" }, srcMeta.help) : null,
       status];
     next = [h("button", { class: "btn ghost", title: "Turn this one off for now", onclick: () => { conf.enabled = false; W.results[id] = { ok: false, detail: "Skipped" }; go(); } }, "Skip this one"), ...testedNext(id)];

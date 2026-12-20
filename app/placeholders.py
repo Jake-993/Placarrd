@@ -36,6 +36,8 @@ MARKER = ".placarrd-placeholder"
 STATE = "placeholders.json"
 TRAILERS_PER_RUN = 3
 TRAILER_RETRY_DAYS = 1
+TRAILER_QUALITIES = ("360p", "480p", "720p", "1080p", "best")
+TRAILER_DEFAULT = "720p"
 
 LABELS = {"cinema": "In cinemas", "digital": "On digital", "physical": "On disc", "premiere": "Premieres"}
 
@@ -249,38 +251,78 @@ def ytdlp_version() -> str | None:
         return None
 
 
-def fetch_trailer(video_id: str, dest: Path) -> str | None:
-    """Swap the stock clip for the real trailer. Returns None on success, else why not;
-    any failure keeps the stock clip. YouTube needs yt-dlp's EJS scripts and the deno
-    runtime (both in the image) to hand out the single-file MP4 formats."""
+def trailer_quality(c: dict) -> str:
+    """The preferred trailer size from the placeholder settings (anything unknown means the default)."""
+    q = str((c or {}).get("trailer_quality") or "").lower()
+    return q if q in TRAILER_QUALITIES else TRAILER_DEFAULT
+
+
+def find_ffmpeg() -> str | None:
+    """YouTube only serves 360p as one file; anything bigger comes as separate video and audio
+    that ffmpeg joins. The image ships a static ffmpeg (imageio-ffmpeg) for that."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def trailer_format(quality: str, ffmpeg: str | None) -> dict:
+    """yt-dlp options for a quality. The size is a preference, not a filter: the largest one up to it
+    is taken, or the smallest above it when a trailer has nothing that small. H.264 video and AAC
+    audio in MP4 are preferred at the same size, since they're the most widely playable."""
+    res = ["res"] if quality == "best" else [f"res:{quality[:-1]}"]
+    if quality == "360p" or not ffmpeg:
+        # one file with video and sound (format 18 is YouTube's 360p MP4), so nothing to join
+        return {"format": ("18/" if quality == "360p" else "") + "b[ext=mp4][vcodec!=none][acodec!=none]/b",
+                "format_sort": res + ["vcodec:h264", "acodec:aac"]}
+    return {"format": "bv*+ba/b", "format_sort": res + ["vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
+            "merge_output_format": "mp4", "ffmpeg_location": ffmpeg}
+
+
+def fetch_trailer(video_id: str, dest: Path, quality: str = TRAILER_DEFAULT) -> tuple[str | None, int | None]:
+    """Swap the placeholder's video for the real trailer. Returns (why not, height): why is None on
+    success; any failure keeps the video that was there. YouTube needs yt-dlp's EJS scripts and the
+    deno runtime (both in the image) to hand out its formats."""
     try:
         import yt_dlp
     except ImportError:
-        return "yt-dlp isn't installed"
+        return "yt-dlp isn't installed", None
     tmp = dest.with_name(dest.stem + ".trailer")
-    opts = {"format": "18/best[ext=mp4][vcodec!=none][acodec!=none][height<=1080]",
+    opts = {**trailer_format(quality, find_ffmpeg()),
             "outtmpl": str(tmp) + ".%(ext)s", "quiet": True, "no_warnings": True, "noplaylist": True,
             "socket_timeout": 30, "retries": 2}
+    leftovers = lambda: list(dest.parent.glob(tmp.name + ".*"))
     try:
         with yt_dlp.YoutubeDL(opts) as y:
-            y.download([f"https://www.youtube.com/watch?v={video_id}"])
-        got = next(iter(sorted(dest.parent.glob(tmp.name + ".*"))), None)
+            info = y.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True) or {}
+        files = [f for f in leftovers() if not f.name.endswith(".part")]
+        got = next((f for f in files if f.name == tmp.name + ".mp4"), None) or max(files, key=lambda f: f.stat().st_size, default=None)
         if not got or got.stat().st_size < 50_000:
             raise RuntimeError("nothing usable downloaded")
         got.replace(dest)
-        return None
+        for f in leftovers():
+            f.unlink(missing_ok=True)
+        h = info.get("height")
+        return None, h if isinstance(h, int) else None
     except Exception as e:
         log.info("trailer %s: %s", video_id, e)
-        for f in dest.parent.glob(tmp.name + ".*"):
+        for f in leftovers():
             f.unlink(missing_ok=True)
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "").strip()
-        return (msg.splitlines() or ["unknown error"])[0][:200]
+        return (msg.splitlines() or ["unknown error"])[0][:200], None
 
 
-def _trailer_due(tr: dict, now: float) -> bool:
-    """Not done yet, and either never tried, tried over a day ago, or tried with an older yt-dlp."""
-    if tr.get("state") == "done":
+def _trailer_due(tr: dict, now: float, quality: str = TRAILER_DEFAULT) -> bool:
+    """Not done yet, or done at another size (trailers from before the setting were 360p). Either way:
+    never tried, tried over a day ago, tried with an older yt-dlp, or the size changed since."""
+    if tr.get("state") == "done" and tr.get("quality", "360p") == quality:
         return False
+    if tr.get("want") != quality:
+        return True
     return (now - tr.get("tried", 0) > TRAILER_RETRY_DAYS * 86400) or tr.get("ytdlp") != ytdlp_version()
 
 
@@ -313,6 +355,7 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
     # create the new ones; refresh release dates on the rest
     missing_roots = set()
     trailers_left = TRAILERS_PER_RUN if c.get("trailers") else 0
+    quality = trailer_quality(c)
     for key, item in wanted.items():
         root = roots[item["kind"]]
         prev = st.get(key)
@@ -344,9 +387,10 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
         st[key] = ent
         # optional: replace the stock clip with the real trailer, a few per run
         tr = ent.get("trailer_state") or {}
-        if trailers_left and _trailer_due(tr, time.time()):
+        if trailers_left and _trailer_due(tr, time.time(), quality):
             trailers_left -= 1
             vid = video_path(root, item)
+            upgrade = tr.get("state") == "done"   # a trailer at another size is already there
             try:
                 yt = _youtube_id(item, cfg)
                 why = None if yt else ("no trailer on Radarr or TMDB" if item["kind"] == "movie"
@@ -356,15 +400,20 @@ def sync(cfg: dict, dry: bool = False, say=log.info) -> dict:
                 yt, why = None, f"TMDB: {short_error(e)}"
             if yt and not vid.exists():
                 why = "placeholder video missing"
+            height = None
             if yt and not why:
-                why = fetch_trailer(yt, vid)
-            ent["trailer_state"] = {"state": "failed" if why else "done", "tried": time.time(),
-                                    "ytdlp": ytdlp_version(), "why": why}
-            if why:
-                say(f"no trailer for {item['title']}: {why}")
-            else:
+                why, height = fetch_trailer(yt, vid, quality)
+            tried = {"tried": time.time(), "ytdlp": ytdlp_version(), "want": quality, "why": why}
+            if not why:
+                ent["trailer_state"] = {"state": "done", "quality": quality, "height": height, **tried}
                 counts["trailers"] += 1
-                say(f"downloaded trailer: {item['title']}")
+                say(f"downloaded trailer: {item['title']}" + (f" ({height}p)" if height else ""))
+            elif upgrade:   # keep the trailer it has; try the new size again tomorrow
+                ent["trailer_state"] = {**tr, **tried}
+                say(f"kept the {tr.get('quality', '360p')} trailer for {item['title']}: {why}")
+            else:
+                ent["trailer_state"] = {"state": "failed", **tried}
+                say(f"no trailer for {item['title']}: {why}")
     for r in sorted(missing_roots):
         say(f"Placeholders: folder {r} doesn't exist. Mount it into the container (see Settings → Coming soon placeholders)")
     if not dry:
